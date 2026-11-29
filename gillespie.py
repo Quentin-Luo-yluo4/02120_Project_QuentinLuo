@@ -37,7 +37,7 @@ def _check_positive(name, value):
         raise ValueError(f"{name} must be positive, got {value}")
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _simulate(r, feedback, K, n, r_basal, gamma_m, beta, gamma_p,
               m0, p0, t_burn, grid, seed):
     """Run one trajectory up to grid[-1].
@@ -55,11 +55,12 @@ def _simulate(r, feedback, K, n, r_basal, gamma_m, beta, gamma_p,
     m = m0
     p = p0
     total = sum_m = sum_m2 = sum_p = sum_p2 = 0.0
-    Kn = K ** n
 
     while True:
         if feedback:
-            a1 = r_basal + (r - r_basal) * Kn / (Kn + p ** n)
+            # same as K^n / (K^n + p^n), but K^n and p^n alone overflow for large n
+            # (inf / inf = NaN); (p / K)^n only overflows to inf, giving rate r_basal
+            a1 = r_basal + (r - r_basal) / (1.0 + (p / K) ** n)
         else:
             a1 = r
         a2 = gamma_m * m

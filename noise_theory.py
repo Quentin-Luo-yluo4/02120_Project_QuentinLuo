@@ -30,9 +30,18 @@ def eq1(r, gamma_m, beta, gamma_p):
     return r * b / gamma_p, b / (1 + eta) + 1
 
 
+def _repression_power(p, K, n):
+    """(p / K)^n, or None when it is too large for a float (steep feedback, p > K)."""
+    if p <= 0:
+        return 0.0
+    log_x = n * math.log(p / K)
+    return None if log_x > 700 else math.exp(log_x)
+
+
 def feedback_rate(p, r, K, n, r_basal):
     """Transcription rate when the protein represses its own gene (as in gillespie.py)."""
-    return r_basal + (r - r_basal) / (1 + (p / K) ** n)
+    x = _repression_power(p, K, n)
+    return r_basal if x is None else r_basal + (r - r_basal) / (1 + x)
 
 
 def feedback_steady_state(r, gamma_m, beta, gamma_p, K, n, r_basal):
@@ -54,11 +63,11 @@ def eq3(r, gamma_m, beta, gamma_p, K, n, r_basal=0.0):
     b = beta / gamma_m
     eta = gamma_p / gamma_m
     p = feedback_steady_state(r, gamma_m, beta, gamma_p, K, n, r_basal)
-    if p > 0:
-        x = (p / K) ** n
+    x = _repression_power(p, K, n)
+    if p > 0 and x is not None:
         k1 = (r - r_basal) * n * x / (p * (1 + x) ** 2)   # -dr/dp at p
     else:
-        k1 = 0.0
+        k1 = 0.0   # no protein, or repression so complete that r(p) is flat
     phi = k1 / gamma_p
     return p, (1 - phi) / (1 + b * phi) * b / (1 + eta) + 1
 
@@ -71,6 +80,8 @@ def predict(r, gamma_m, beta, gamma_p, autorepression=None):
     if autorepression is None:
         return eq1(r, gamma_m, beta, gamma_p)
     K, n, r_basal = autorepression
+    if K <= 0 or n <= 0:
+        raise ValueError(f"K and n must be positive, got K = {K}, n = {n}")
     return eq3(r, gamma_m, beta, gamma_p, K, n, r_basal)
 
 

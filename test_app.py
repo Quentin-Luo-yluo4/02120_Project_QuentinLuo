@@ -406,6 +406,54 @@ class TestBehaviour(unittest.TestCase):
                                  "/api/noise-check"})
 
 
+class TestBugFixes(unittest.TestCase):
+    """Inputs that used to hang the server or crash it with a 500 (found 2026-11-29)."""
+
+    BODY = {"r": 1, "gamma_m": 0.5, "beta": 10, "gamma_p": 0.05, "t_max": 300, "seed": 1}
+    STEEP = {"K": 200, "n": 500, "r_basal": 0}   # K^500 overflows a float
+
+    def test_huge_runs_refused_instead_of_hanging(self):
+        for change in ({"r": 1000, "beta": 1000, "gamma_m": 0.01}, {"t_max": 1e12}):
+            with self.subTest(change):
+                start = time.perf_counter()
+                response = client.post("/api/time-course", json=dict(self.BODY, **change))
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("reactions", response.json()["error"])
+                self.assertLess(time.perf_counter() - start, 1)
+
+    def test_slider_extremes_still_allowed(self):
+        # the largest run the page's sliders can ask for must stay under the limit
+        body = dict(self.BODY, r=5, gamma_m=0.01, beta=50, t_max=2000)
+        response = client.post("/api/time-course", json=body)
+        self.assertEqual(response.status_code, 200, response.text)
+
+    def test_infinity_and_nan_rejected(self):
+        for bad in ("Infinity", "NaN"):
+            with self.subTest(bad):
+                text = json.dumps(self.BODY).replace('"t_max": 300', f'"t_max": {bad}')
+                response = client.post("/api/time-course", content=text,
+                                       headers={"Content-Type": "application/json"})
+                self.assertIn(response.status_code, (400, 422))
+
+    def test_huge_start_count_rejected(self):
+        response = client.post("/api/time-course", json=dict(self.BODY, p0=10 ** 30))
+        self.assertEqual(response.status_code, 422)
+
+    def test_noise_check_with_zero_K_is_a_400(self):
+        body = dict(self.BODY, autorepression=dict(self.STEEP, K=0, n=2))
+        response = client.post("/api/noise-check", json=body)
+        self.assertEqual(response.status_code, 400)
+
+    def test_steep_feedback_does_not_overflow(self):
+        body = dict(self.BODY, autorepression=self.STEEP)
+        data = post_ok(self, "/api/time-course", body)
+        # a near-switch: protein rises until it reaches K = 200, then stays there
+        self.assertAlmostEqual(data["det_p"][-1], 200, delta=5)
+        self.assertGreater(max(data["p"]), 150)  # used to stay at 0 (NaN rate)
+        noise = post_ok(self, "/api/noise-check", body)
+        self.assertAlmostEqual(noise["mean"]["simulated"], 200, delta=5)
+
+
 def _free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))

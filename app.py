@@ -22,6 +22,7 @@ HTTP 400 with {"error": "<message>"}.
 
 import math
 import os
+from functools import lru_cache
 
 # Vercel's file system is read-only except /tmp, and numba's cache=True writes a
 # cache file next to the code. Point it at /tmp before numba is imported.
@@ -33,7 +34,7 @@ from typing import List, Literal, Optional  # noqa: E402  (must follow the env s
 import numpy as np  # noqa: E402
 from fastapi import FastAPI, Request  # noqa: E402
 from fastapi.responses import HTMLResponse, JSONResponse  # noqa: E402
-from pydantic import BaseModel, Field  # noqa: E402
+from pydantic import BaseModel as _PydanticModel, ConfigDict, Field  # noqa: E402
 
 from cascade import cascade_stats  # noqa: E402
 from gene_expression import (  # noqa: E402
@@ -42,14 +43,12 @@ from gene_expression import (  # noqa: E402
     R_MAX,
     REPRESSOR,
     hill,
-    mrna_derivative,
     mrna_steady_state,
-    protein_derivative,
     protein_steady_state,
     transcription_rate,
 )
 from gillespie import gillespie, steady_state_stats  # noqa: E402
-from noise_theory import moments, predict  # noqa: E402
+from noise_theory import feedback_rate, moments, predict  # noqa: E402
 from parameter_file import parse_parameters, uses_feedback  # noqa: E402
 
 # Caps that keep one request inside Vercel's time and 4.5 MB response limits.
@@ -58,6 +57,11 @@ MAX_TRAJECTORY_POINTS = 5000
 MAX_CASCADE_GENES = 10
 MAX_ODE_STEPS = 50_000
 MAX_PARAMETER_FILE_CHARS = 10_000
+MAX_START_MOLECULES = 10_000_000
+# A Gillespie run costs one loop step per reaction (roughly 15-60 ns each locally).
+# Refuse runs expected to need more than this instead of letting e.g. t_max = 1e12
+# tie up the server for hours. The largest run the page's sliders allow is ~1e8.
+MAX_EVENTS = 2e8
 
 # /api/noise-check: like replicate_figures.py, several independent long runs give a
 # mean and a standard error (SE); a result "matches" if within MATCH_SE of the paper.
@@ -90,6 +94,12 @@ def _nums(array):
 
 
 # ---------- request bodies ----------
+
+class BaseModel(_PydanticModel):
+    """Every request body: NaN and infinity are rejected (422) rather than reaching
+    the simulation, where t_max = inf would never finish."""
+    model_config = ConfigDict(allow_inf_nan=False)
+
 
 class Factor(BaseModel):
     x: float
@@ -133,8 +143,8 @@ class GillespieRequest(BaseModel):
     beta: float
     gamma_p: float
     t_max: float
-    m0: int = 0
-    p0: int = 0
+    m0: int = Field(0, ge=0, le=MAX_START_MOLECULES)
+    p0: int = Field(0, ge=0, le=MAX_START_MOLECULES)
     seed: Optional[int] = None
     autorepression: Optional[Autorepression] = None
     n_points: int = Field(1001, ge=2, le=MAX_TRAJECTORY_POINTS)
@@ -147,8 +157,8 @@ class GillespieStatsRequest(BaseModel):
     gamma_p: float
     t_max: float
     t_burn: float = 0.0
-    m0: int = 0
-    p0: int = 0
+    m0: int = Field(0, ge=0, le=MAX_START_MOLECULES)
+    p0: int = Field(0, ge=0, le=MAX_START_MOLECULES)
     seed: Optional[int] = None
     autorepression: Optional[Autorepression] = None
 
@@ -180,6 +190,23 @@ class ParameterFileRequest(BaseModel):
 
 def _autorepression_tuple(a):
     return None if a is None else (a.K, a.n, a.r_basal)
+
+
+def _check_run_size(r, gamma_m, beta, t_max, m0=0, p0=0):
+    """Refuse a run expected to need more than MAX_EVENTS reactions.
+
+    mRNA never averages more than m_high (r / gamma_m, or the start m0; with no
+    mRNA decay it keeps growing up to m0 + r * t_max). Every mRNA and protein made
+    can also be destroyed, hence the factors of 2. With feedback r is the
+    unrepressed rate, so this is an upper bound."""
+    if gamma_m > 0:
+        m_high = max(m0, r / gamma_m)
+    else:
+        m_high = m0 + r * t_max
+    events = 2 * t_max * (r + beta * m_high) + m0 + p0
+    if events > MAX_EVENTS:
+        raise ValueError(f"this run would simulate about {events:.2g} reactions (limit "
+                         f"{MAX_EVENTS:.0e}); use a shorter t or smaller r or beta")
 
 
 def _theory(r, gamma_m, beta, gamma_p):
@@ -244,6 +271,7 @@ def rate_curve(req: RateCurveRequest):
 
 @app.post("/api/gillespie")
 def gillespie_trajectory(req: GillespieRequest):
+    _check_run_size(req.r, req.gamma_m, req.beta, req.t_max, req.m0, req.p0)
     times, ms, ps = gillespie(req.r, req.gamma_m, req.beta, req.gamma_p, req.t_max,
                               m0=req.m0, p0=req.p0, seed=req.seed,
                               autorepression=_autorepression_tuple(req.autorepression),
@@ -252,21 +280,27 @@ def gillespie_trajectory(req: GillespieRequest):
 
 
 def _deterministic(r, gamma_m, beta, gamma_p, times, m0, p0, autorepression):
-    """Integrate dm/dt and dp/dt (gene_expression.py) with RK4, recording at times.
+    """Integrate dm/dt = r(p) - gamma_m m and dp/dt = beta m - gamma_p p (the
+    equations of gene_expression.py) with RK4, recording at times.
 
-    With autorepression the rate is the Level 1 repressor formula with x = p:
-    r(p) = transcription_rate([(p, K, n, repressor)], r_max=r, r_basal=r_basal).
+    With autorepression r(p) is the Level 1 repressor formula with x = p and r as
+    r_max, written as in noise_theory.feedback_rate so a steep Hill function (large
+    n) cannot overflow. The inputs were already checked by the simulation, so this
+    inner loop (run tens of thousands of times) uses plain arithmetic instead of
+    the validating functions in gene_expression.py.
     """
-    def rate(p):
-        if autorepression is None:
+    if autorepression is None:
+        def rate(p):
             return r
-        return transcription_rate([(p, autorepression.K, autorepression.n, REPRESSOR)],
-                                  r_max=r, r_basal=autorepression.r_basal)
+    else:
+        K, n, r_basal = autorepression.K, autorepression.n, autorepression.r_basal
+
+        def rate(p):
+            return feedback_rate(p, r, K, n, r_basal)
 
     def deriv(m, p):
         m, p = max(m, 0.0), max(p, 0.0)
-        return (mrna_derivative(m, rate(p), gamma_m),
-                protein_derivative(p, m, beta, gamma_p))
+        return rate(p) - gamma_m * m, beta * m - gamma_p * p
 
     interval = times[1] - times[0]
     # about 20 steps per decay time keeps RK4 accurate; cap the total work
@@ -298,6 +332,7 @@ def time_course(req: GillespieRequest):
     (curve = "paper"). With feedback the paper only gives the steady state (Eq. 3),
     so det_m / det_p are the model's deterministic equations instead and there is no
     spread (curve = "deterministic")."""
+    _check_run_size(req.r, req.gamma_m, req.beta, req.t_max, req.m0, req.p0)
     times, ms, ps = gillespie(req.r, req.gamma_m, req.beta, req.gamma_p, req.t_max,
                               m0=req.m0, p0=req.p0, seed=req.seed,
                               autorepression=_autorepression_tuple(req.autorepression),
@@ -328,28 +363,36 @@ def parse_parameter_file(req: ParameterFileRequest):
 @app.post("/api/noise-check")
 def noise_check(req: NoiseCheckRequest):
     """Measure the steady-state protein mean and Fano factor from NOISE_RUNS long
-    runs and compare them with the paper's Eq. 1 (or Eq. 3 with feedback)."""
-    autorep = _autorepression_tuple(req.autorepression)
-    theory = predict(req.r, req.gamma_m, req.beta, req.gamma_p, autorep)
+    runs and compare them with the paper's Eq. 1 (or Eq. 3 with feedback).
+
+    This is the slowest request, so results are remembered: the runs are seeded, so
+    the same inputs always give the same answer (e.g. after dragging a slider back)."""
+    return _noise_check(req.r, req.gamma_m, req.beta, req.gamma_p,
+                        _autorepression_tuple(req.autorepression), req.seed)
+
+
+@lru_cache(maxsize=256)
+def _noise_check(r, gamma_m, beta, gamma_p, autorep, seed):
+    theory = predict(r, gamma_m, beta, gamma_p, autorep)
     if theory is None:
         raise ValueError("the paper's formulas need r, beta, gamma_m and gamma_p all > 0")
 
     # events per protein lifetime ~ 2 * r * (1 + b) / gamma_p (every molecule made
     # is also destroyed); pick the longest run that fits the budget
-    b = req.beta / req.gamma_m
-    events_per_lifetime = 2 * req.r * (1 + b) / req.gamma_p
+    b = beta / gamma_m
+    events_per_lifetime = 2 * r * (1 + b) / gamma_p
     lifetimes = min(NOISE_MAX_LIFETIMES,
                     NOISE_EVENT_BUDGET / (NOISE_RUNS * max(events_per_lifetime, 1e-12)))
     if lifetimes < NOISE_MIN_LIFETIMES:
         raise ValueError("these rates are too fast to measure the noise quickly; "
                          "try smaller r or beta")
-    t_burn = NOISE_BURN_LIFETIMES / req.gamma_p
-    t_max = t_burn + lifetimes / req.gamma_p
+    t_burn = NOISE_BURN_LIFETIMES / gamma_p
+    t_max = t_burn + lifetimes / gamma_p
 
     means, fanos = [], []
     for k in range(NOISE_RUNS):
-        s = steady_state_stats(req.r, req.gamma_m, req.beta, req.gamma_p, t_max,
-                               t_burn=t_burn, seed=req.seed + k, autorepression=autorep)
+        s = steady_state_stats(r, gamma_m, beta, gamma_p, t_max,
+                               t_burn=t_burn, seed=seed + k, autorepression=autorep)
         means.append(s["mean_p"])
         fanos.append(s["fano_p"])
 
@@ -367,6 +410,7 @@ def noise_check(req: NoiseCheckRequest):
 
 @app.post("/api/gillespie-stats")
 def gillespie_stats(req: GillespieStatsRequest):
+    _check_run_size(req.r, req.gamma_m, req.beta, req.t_max, req.m0, req.p0)
     stats = steady_state_stats(req.r, req.gamma_m, req.beta, req.gamma_p, req.t_max,
                                t_burn=req.t_burn, m0=req.m0, p0=req.p0, seed=req.seed,
                                autorepression=_autorepression_tuple(req.autorepression))
@@ -389,6 +433,14 @@ def cascade(req: CascadeRequest):
         raise ValueError(f"burst sizes b must be non-negative, got {req.b}")
     if not 0 <= req.t_burn < req.t_max:
         raise ValueError(f"t_burn must be in [0, t_max), got {req.t_burn}")
+    # each gene makes at most max(k_r1, k_r_max) mRNAs per second, each giving b
+    # proteins, all later destroyed; each step of the loop also costs one pass over
+    # all genes
+    genes = len(req.b)
+    events = 2 * req.t_max * genes * max(req.k_r1, req.k_r_max) * (1 + max(req.b))
+    if events * genes > MAX_EVENTS:
+        raise ValueError(f"this cascade would simulate about {events:.2g} reactions; "
+                         "use a shorter t_max, fewer genes or smaller rates")
     means, fanos = cascade_stats(req.k_r1, req.k_r_max, req.k_d, req.b,
                                  req.mrna_half_life, req.protein_half_life,
                                  req.t_max, req.t_burn, seed=req.seed)

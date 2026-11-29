@@ -1,8 +1,12 @@
+https://02120-project-quentinluo.vercel.app
+
 # Noise in Gene Expression: replicating Thattai & van Oudenaarden (2001)
 
 **02-120 Programming for Scientists, final project, Quentin Luo**
 
 **Live website:** https://02120-project-quentinluo.vercel.app
+
+**Video demo:** *(link coming soon)*
 
 This project rebuilds, in Python, the model of gene expression noise from
 
@@ -106,6 +110,17 @@ API endpoints (interactive documentation at
 | `POST /api/cascade` | mean and Fano factor of each gene in a cascade (Fig. 5) |
 | `GET /api/health` | whether the server is running |
 
+Keeping the page responsive:
+- The graph is redrawn 200 ms after you stop typing or dragging. The slower noise
+  check (8 long runs) waits 600 ms, runs alongside the graph request, and is
+  remembered, so changing only `t` or returning to earlier values shows it instantly.
+  When a new value arrives, the request for the old one is cancelled.
+- The simulation releases Python's global lock while it runs, so a graph request is
+  not held up behind a noise check that is still running.
+- Runs expected to need more than 2 × 10⁸ reactions are refused with a message (for
+  example `t = 10¹²`), rather than tying up the server. Every value the sliders allow
+  stays under this limit. NaN and infinity are rejected too.
+
 ---
 
 ## Replicating the paper's figures
@@ -146,7 +161,7 @@ pip install scipy matplotlib                    # for replicate_*.py and try_par
 | Task | Command |
 |---|---|
 | Run the website locally | `uvicorn app:app --reload`, then open http://127.0.0.1:8000 |
-| Run all tests (93 tests, a few seconds) | `python3 -m unittest` |
+| Run all tests (99 tests, a few seconds) | `python3 -m unittest` |
 | Test the deployed website | `APP_URL=https://02120-project-quentinluo.vercel.app python3 -m unittest -v test_app.TestLiveServer` |
 | Replicate Figs. 1, 3, 4, 5 (a few minutes) | `python3 replicate_figures.py` |
 | Replicate Fig. 2 (about a minute) | `python3 replicate_fig2.py` |

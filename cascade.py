@@ -23,7 +23,7 @@ except ImportError:  # plain Python fallback
         return lambda f: f
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _simulate_cascade(k_r1, k_r_max, k_d, k_p, gamma_m, gamma_p, m0, p0, t_max, t_burn, seed):
     """One long trajectory; returns time-weighted sums of p and p^2 for every gene."""
     random.seed(seed)

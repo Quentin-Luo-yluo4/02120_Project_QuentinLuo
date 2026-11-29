@@ -206,25 +206,33 @@ const noiseOut = document.getElementById("noise");
 const fmt = v => v == null ? "—" : (Math.abs(v) >= 100 ? v.toFixed(0) : v.toPrecision(3));
 const errorText = data => data.error || (data.detail && data.detail[0] && data.detail[0].msg) || "Invalid input";
 
-let timer = null, requestId = 0, noiseId = 0;
-function schedule(delay = 200) { clearTimeout(timer); timer = setTimeout(update, delay); }
+// The graph redraws 200 ms after the last change. The noise check (8 long runs, the
+// slowest request) waits until you stop changing things for 600 ms, and both go to
+// the server at the same time rather than one after the other.
+let timer = null, noiseTimer = null, requestId = 0, noiseId = 0;
+function schedule(delay = 200) {
+  clearTimeout(timer); timer = setTimeout(update, delay);
+  clearTimeout(noiseTimer); noiseTimer = setTimeout(checkNoise, delay === 0 ? 0 : 600);
+}
 
 function value(name) {
   const t = inputs[name].num.value.trim();
   return t === "" ? NaN : Number(t);
 }
 
-async function postJson(path, body) {
-  const res = await fetch(path, { method: "POST",
+// Only the newest request of each kind matters: starting one cancels the previous
+// one still waiting, so the browser doesn't queue up answers nobody will see.
+const inFlight = {};
+async function postJson(path, body, kind = path) {
+  if (inFlight[kind]) inFlight[kind].abort();
+  const ctrl = inFlight[kind] = new AbortController();
+  const res = await fetch(path, { method: "POST", signal: ctrl.signal,
     headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   return [res, await res.json()];
 }
 
-// ---------- the current run ----------
-
-let current = null;  // { body, data, noise } of what is on screen now
-
-async function update() {
+// Read every box; null (and the boxes marked red) if any is not a number.
+function readBody() {
   const body = { seed, n_points: 1001 };
   let ok = true;
   const used = PARAMS.map(p => p[0]).concat(fb.checked ? FB_PARAMS.map(p => p[0]) : []);
@@ -232,20 +240,31 @@ async function update() {
   for (const name of used) {
     if (!Number.isFinite(value(name))) { inputs[name].row.classList.add("bad"); ok = false; }
   }
-  if (!ok) {
+  if (!ok) return null;
+  for (const [name] of PARAMS) body[name] = value(name);
+  if (fb.checked) body.autorepression = { K: value("K"), n: value("n"), r_basal: value("r_basal") };
+  return body;
+}
+
+// ---------- the current run ----------
+
+let current = null;  // { body, data, noise } of what is on screen now
+
+async function update() {
+  const body = readBody();
+  if (!body) {
     readout.innerHTML = `<span class="err">Enter a number in every box.</span>`;
     noiseOut.textContent = "";
     return;
   }
-  for (const [name] of PARAMS) body[name] = value(name);
-  if (fb.checked) body.autorepression = { K: value("K"), n: value("n"), r_basal: value("r_basal") };
-
   const id = ++requestId;
   let res, data;
   try {
     [res, data] = await postJson("/api/time-course", body);
   } catch (e) {
-    if (id === requestId) readout.innerHTML = `<span class="err">Could not reach the server.</span>`;
+    if (id === requestId && e.name !== "AbortError") {
+      readout.innerHTML = `<span class="err">Could not reach the server.</span>`;
+    }
     return;
   }
   if (id !== requestId) return; // a newer request has been sent; ignore this one
@@ -254,10 +273,9 @@ async function update() {
     noiseOut.textContent = "";
     return;
   }
-  current = { body, data, noise: null };
+  current = { body, data, noise: noiseCache.get(noiseKey(body)) || null };
   draw();
   showTheory(data);
-  checkNoise(body);
 }
 
 function showTheory(d) {
@@ -272,24 +290,41 @@ function showTheory(d) {
 
 // ---------- measured noise vs the paper ----------
 
-async function checkNoise(body) {
-  const id = ++noiseId;
+// The noise check doesn't depend on t or the number of points, so changing only
+// those (or returning to earlier values) reuses a remembered answer instantly.
+const noiseCache = new Map();
+function noiseRequest(body) {
   const req = { r: body.r, gamma_m: body.gamma_m, beta: body.beta, gamma_p: body.gamma_p, seed: body.seed };
   if (body.autorepression) req.autorepression = body.autorepression;
-  noiseOut.innerHTML = `Measuring noise from 8 long runs…`;
-  let res, data;
-  try {
-    [res, data] = await postJson("/api/noise-check", req);
-  } catch (e) {
-    if (id === noiseId) noiseOut.innerHTML = `<span class="err">Noise check: could not reach the server.</span>`;
-    return;
+  return req;
+}
+const noiseKey = body => JSON.stringify(noiseRequest(body));
+
+async function checkNoise() {
+  const body = readBody();
+  if (!body) return;  // update() reports the bad box
+  const id = ++noiseId, key = noiseKey(body);
+  let data = noiseCache.get(key);
+  if (!data) {
+    noiseOut.innerHTML = `Measuring noise from 8 long runs…`;
+    let res;
+    try {
+      [res, data] = await postJson("/api/noise-check", noiseRequest(body));
+    } catch (e) {
+      if (id === noiseId && e.name !== "AbortError") {
+        noiseOut.innerHTML = `<span class="err">Noise check: could not reach the server.</span>`;
+      }
+      return;
+    }
+    if (id !== noiseId) return;
+    if (!res.ok) {
+      noiseOut.innerHTML = `Noise check not available: ${escapeHtml(errorText(data))}`;
+      return;
+    }
+    if (noiseCache.size > 200) noiseCache.delete(noiseCache.keys().next().value);
+    noiseCache.set(key, data);
   }
-  if (id !== noiseId) return;
-  if (!res.ok) {
-    noiseOut.innerHTML = `Noise check not available: ${escapeHtml(errorText(data))}`;
-    return;
-  }
-  if (current) current.noise = data;
+  if (current && noiseKey(current.body) === key) current.noise = data;
   const mark = x => x.match ? `<span class="ok">✓ match</span>` : `<span class="miss">✗ outside 3 SE</span>`;
   const line = (label, x) => `<span>${label}: simulated <b>${fmt(x.simulated)} ± ${fmt(x.se)}</b>,
     paper ${fmt(x.paper)} ${mark(x)}</span>`;
@@ -403,6 +438,7 @@ function draw() {
 }
 
 update();
+checkNoise();
 </script>
 </body>
 </html>
