@@ -1,3 +1,3 @@
 - [User profile](user-profile.md) — CMU 02-120 student; Python science project; new to deployment/git auth
 - [Vercel requirement](vercel-deployment-requirement.md) — instructor requires Vercel; FastAPI + Plotly page plan; local-first workflow
-- [Deployment status 2026-11-18](deployment-status-2026-11-18.md) — Live at 02120-project-quentinluo.vercel.app with Desmos-style page; upload, noise check, compare mode live (5a455e9)
+- [Deployment status](deployment-status-2026-11-18.md) — Live at 02120-project-quentinluo.vercel.app; latest bcbadd9 (bug fixes + speed, 99 tests) 2026-11-29; video link still pending

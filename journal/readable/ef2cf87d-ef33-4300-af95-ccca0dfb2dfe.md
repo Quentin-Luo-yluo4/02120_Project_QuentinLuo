@@ -117,3 +117,93 @@ The quiz sessions are worth doing here because they're saved in your build journ
 *Claude used Bash: `cd "/Users/QuentinLUO/Documents/CMU/Academics/Programming for Sci 02120/02120_Project"; sed -n 81,11...`*
 
 *Claude used Bash: `cd "/Users/QuentinLUO/Documents/CMU/Academics/Programming for Sci 02120/02120_Project"; .venv/bin/py...`*
+
+**Claude:** All 99 tests pass. Now commit and push, which also triggers the Vercel redeploy:
+
+*Claude used Bash: `cd "/Users/QuentinLUO/Documents/CMU/Academics/Programming for Sci 02120/02120_Project"; git add READ...`*
+
+**Claude:** Pushed. Now I'll wait for Vercel to finish the redeploy, then test the live site:
+
+*Claude used Bash: `cd "/Users/QuentinLUO/Documents/CMU/Academics/Programming for Sci 02120/02120_Project"; U=https://02...`*
+
+**Claude:** The live site is running the new version, all 5 live tests pass, and the runaway request now comes back in 0.3 s with a message instead of hanging. I'll update my project notes:
+
+*Claude used Bash: `cd ~/.claude/projects/-Users-QuentinLUO-Documents-CMU-Academics-Programming-for-Sci-02120-02120-Proj...`*
+
+**Claude:** I explained the program, ran it, fixed the bugs I found, sped up the website, and pushed everything with the README. The new version (commit `bcbadd9`) is live on Vercel and all 99 tests pass, including 5 that run against the live site.
+
+## 1. How the program works
+
+```
+Browser page (static/index.html + Plotly)
+   │  you change a slider → the page sends the parameters as JSON
+   ▼
+app.py  (FastAPI web server on Vercel): turns web requests into calls to the model code
+   ▼
+gillespie.py        one random simulated cell, one reaction at a time
+noise_theory.py     the paper's formulas (Eq. 1, Eq. 3, and the mean/spread over time)
+gene_expression.py  how transcription factors set the transcription rate, plus the rate equations
+parameter_file.py   reads "name = value" text files you upload
+cascade.py          a chain of genes, each switching on the next (paper's Fig. 5)
+```
+
+**The model.** There are four random reactions:
+
+| Reaction | Rate |
+|---|---|
+| Make mRNA | r |
+| mRNA decays | γₘ·m |
+| Make protein (from each mRNA) | β·m |
+| Protein decays | γₚ·p |
+
+On average each mRNA makes about **b = β/γₘ** proteins before it is destroyed, so proteins arrive in **bursts**. That is why the noise (the **Fano factor**, variance ÷ mean) is about **1 + b**.
+
+**Gillespie algorithm** (`gillespie.py`). Each step:
+1. Add up the reaction rates.
+2. Wait a random, exponentially distributed time based on that total.
+3. Pick which reaction happens, in proportion to its rate.
+4. Update the molecule counts.
+
+Averages are weighted by how long the cell stayed in each state. numba compiles this loop to machine code, which makes it about 60× faster.
+
+**Theory** (`noise_theory.py`):
+- **Eq. 1** gives the steady-state mean and Fano factor without feedback.
+- **Eq. 3** gives them when the protein represses its own gene. It's an approximation, so it drifts from the simulation when the feedback is steep.
+- **The moment equations** give the predicted average ± 1 standard deviation over time. These draw the dashed line and the shaded band on the graph.
+
+**What the page asks the server for:**
+- **`/api/time-course`:** the jagged simulated line plus the dashed prediction.
+- **`/api/noise-check`:** 8 long simulations to measure the mean and Fano factor, compared with the paper's formula. "✓ match" means within 3 standard errors.
+
+## 2. Running it
+- All 93 existing tests passed.
+- I ran the demo scripts: the simulated mean and Fano factor match theory (Fano 2.000, expected 2.000).
+- I started the server locally and timed every endpoint, both locally and on Vercel.
+- I didn't rerun the figure-replication scripts. They need scipy, which isn't in `.venv`, and they would overwrite your saved figures.
+
+## 3. Bugs found and fixed
+I fed the server unusual inputs and found four real bugs:
+
+| Input | Before | Now |
+|---|---|---|
+| Very long `t`, `t = ∞`, or huge rates | **Server hung** | Refused with a clear message (limit 2×10⁸ reactions). Every slider value still works. |
+| Steep feedback (large n) | Simulated protein stuck at 0; prediction **crashed** | Correct: protein levels off at about K |
+| Feedback with K = 0, in the noise check | **Crashed** (division by zero) | Clear error message |
+| Huge starting protein count | **Crashed** | Rejected |
+
+I added 6 tests for these (`TestBugFixes` in `test_app.py`), bringing the total to 99. All pass.
+
+## 4. Faster responses
+- **Repeated noise checks:** 0.9 s → about 0.1 s on Vercel. Results are now remembered, so changing only `t` or going back to an earlier value is instant.
+- **Graph and noise check run in parallel** instead of one after the other. The noise check waits until you stop dragging.
+- **Out-of-date requests are cancelled**, so dragging a slider no longer builds up a queue.
+- **The graph no longer waits behind a running noise check:** 11 ms while a 0.6 s check runs.
+
+Two slow spots I couldn't fix:
+- A noise check for new values still takes about 0.7 s on Vercel. Making it faster would mean shorter simulations, which give less accurate measurements.
+- The first request after the site has been idle can take about 6 s while Vercel starts up. Open the site once before you record your video so it's warm.
+
+## Before Dec 1
+- **The commit message is mine.** You asked me to push automatically, so I wrote it. The graders read your git history, so write your next commits in your own words.
+- **The video is still missing.** The README has a placeholder for it. Send me the link once it's uploaded and I'll add it to the README and the site.
+- **Dec 3 assessment:** be ready to explain these fixes in your own words. One good question: why did large n make the old code compute NaN? Because Kⁿ and pⁿ both overflow to infinity, and ∞/∞ = NaN.

@@ -27,3 +27,5 @@ Relates to [[vercel-deployment-requirement]].
 
 - 2026-11-19: README.md written (site features, paper comparisons, replication results, run instructions, AI-use note pointing to journal/). User may add a site screenshot (e.g. figures/website.png) for the README — not done yet.
 - Note: pushing to main auto-deploys to Vercel; the .git pre-commit hook runs save_journal.py and adds journal/ to every commit; run save_journal.py by hand with </dev/null or it hangs on stdin.
+
+- 2026-11-29: pushed bcbadd9 (live, 5 live tests pass): fixed hangs (MAX_EVENTS=2e8 guard in app.py, NaN/inf rejected via BaseModel allow_inf_nan=False), steep-feedback overflow (gillespie uses (p/K)^n; noise_theory._repression_power), K=0 noise-check 500; lru_cache on noise check, numba nogil=True, page runs graph + noise check in parallel with 600 ms noise debounce, client cache, AbortController. 99 tests. README line 1 = live link; video link still a placeholder. Deadlines: final + video Dec 1 11:59 pm; closed paper assessment Dec 3.
