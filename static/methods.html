@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Functions and Gillespie</title>
+<link rel="stylesheet" href="/static/pages.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js"
+  onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true}, {left: '\\(', right: '\\)', display: false}]})"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/plotly.js/2.35.0/plotly.min.js"></script>
+</head>
+<body>
+<nav class="topnav"><div class="inner">
+  <span class="brand">Gene expression noise</span>
+  <a href="/">Simulator</a>
+  <a href="/question">Question &amp; paper</a>
+  <a href="/methods" aria-current="page">Functions &amp; Gillespie</a>
+</div></nav>
+
+<main>
+<h1>The functions and the Gillespie algorithm</h1>
+<p class="lede">The three levels of the model, the Python functions that compute them, and how the
+Gillespie algorithm simulates a cell one molecule at a time.</p>
+
+<div class="toc">On this page
+  <ol>
+    <li><a href="#level1">Level 1: transcription factor regulation</a></li>
+    <li><a href="#level23">Levels 2 and 3: mRNA and protein</a></li>
+    <li><a href="#functions">Function reference</a></li>
+    <li><a href="#gillespie">The Gillespie algorithm</a></li>
+    <li><a href="#demo">Step through it yourself</a></li>
+    <li><a href="#code">The code</a></li>
+    <li><a href="#checks">How the code is checked</a></li>
+  </ol>
+</div>
+
+<!-- ------------------------------------------------------------------ -->
+<h2 id="level1">1. Level 1: transcription factor regulation</h2>
+
+<p>Each transcription factor \(i\) at concentration \(x_i\) multiplies the gene's activity by a
+<b>Hill function</b> \(h_i\) between 0 and 1. The transcription rate is</p>
+$$r(x) = r_{\text{basal}} + (r_{\max} - r_{\text{basal}}) \prod_i h_i(x_i)$$
+$$h_i(x_i) = \begin{cases}
+  \dfrac{K_i^{n_i}}{K_i^{n_i} + x_i^{n_i}} & \text{repressor} \\[2ex]
+  \dfrac{x_i^{n_i}}{K_i^{n_i} + x_i^{n_i}} & \text{activator}
+\end{cases}$$
+<ul>
+  <li>\(K\) is the concentration at which the TF has half its effect.</li>
+  <li>\(n\) (the Hill coefficient) sets how steep the switch is: \(n = 1\) is gradual, large \(n\)
+    is nearly on/off.</li>
+  <li>\(r_{\max} = 1\) and \(r_{\text{basal}} = 0.001\) by default; \(r_{\text{basal}}\) is the
+    “leaky” rate when the gene is fully off.</li>
+</ul>
+<p>In the code the Hill functions are computed in the equivalent form
+\(h = 1/(1 + (x/K)^n)\) (repressor) and \(1/(1 + (K/x)^n)\) (activator). Written the original way,
+\(K^n\) and \(x^n\) overflow for steep switches (for example \(200^{500}\)), and the result
+becomes \(\infty/\infty\).</p>
+
+<div class="widget" id="hill">
+  <div class="controls">
+    <label><input type="radio" name="kind" value="repressor" checked> repressor</label>
+    <label><input type="radio" name="kind" value="activator"> activator</label>
+    <label>\(K\) <input type="range" id="hK" min="1" max="50" step="1" value="10"><output id="hKo">10</output></label>
+    <label>\(n\) <input type="range" id="hn" min="0.5" max="8" step="0.5" value="2"><output id="hno">2</output></label>
+  </div>
+  <div class="plot" id="hillplot"></div>
+  <div class="readout" id="hillout"></div>
+  <div class="readout">This curve is computed by the project's own <code>transcription_rate()</code>
+    on the server (through <code>/api/rate-curve</code>), not re-implemented in the page.</div>
+</div>
+
+<p>The proposal's test values, with \(K = 10\), \(n = 2\) (all pass in <code>test_gene_expression.py</code>):</p>
+<div class="table-wrap"><table>
+  <tr><th>\(x\)</th><th class="num">repressor \(r(x)\)</th><th class="num">activator \(r(x)\)</th></tr>
+  <tr><td>0</td><td class="num">1</td><td class="num">0.001</td></tr>
+  <tr><td>\(K = 10\)</td><td class="num">0.5005</td><td class="num">0.5005</td></tr>
+  <tr><td>1000</td><td class="num">0.0011</td><td class="num">≈ 1</td></tr>
+</table></div>
+
+<!-- ------------------------------------------------------------------ -->
+<h2 id="level23">2. Levels 2 and 3: mRNA and protein</h2>
+
+<p>mRNA is made at rate \(r(x)\) and each molecule decays at rate \(\gamma_m\). Each mRNA makes protein
+at rate \(\beta\), and each protein decays at rate \(\gamma_p\):</p>
+$$\frac{dm}{dt} = r(x) - \gamma_m m \qquad\qquad \frac{dp}{dt} = \beta m - \gamma_p p$$
+<p>Setting both to zero gives the steady state:</p>
+$$m^* = \frac{r}{\gamma_m} \qquad\qquad p^* = \frac{\beta\, m^*}{\gamma_p}$$
+<p>Example from the proposal: \(r = 1\), \(\gamma_m = 0.5\), \(\beta = 1\), \(\gamma_p = 0.5\) gives
+\(m^* = 2\) and \(p^* = 4\); with \(\beta = 0\) there is no protein.</p>
+<p>These equations describe the <b>average</b> cell. They are what the simulator draws as the dashed
+“deterministic” line when feedback is on. Without feedback the dashed line and shaded band come
+from the paper's moment equations, which give the exact mean and standard deviation over time.</p>
+
+<!-- ------------------------------------------------------------------ -->
+<h2 id="functions">3. Function reference</h2>
+
+<h3><code>gene_expression.py</code>: the three levels</h3>
+<div class="table-wrap"><table>
+  <tr><th>Function</th><th>What it does</th></tr>
+  <tr><td><code>hill_repressor(x, K, n)</code></td><td>fraction of activity left with a repressor at \(x\): \(1/(1+(x/K)^n)\)</td></tr>
+  <tr><td><code>hill_activator(x, K, n)</code></td><td>fraction of activity reached with an activator at \(x\): \(1/(1+(K/x)^n)\)</td></tr>
+  <tr><td><code>hill(x, K, n, kind)</code></td><td>calls one of the two above, by <code>"repressor"</code> or <code>"activator"</code></td></tr>
+  <tr><td><code>transcription_rate(factors, r_max, r_basal)</code></td><td>Level 1: \(r(x)\) for a list of TFs <code>(x, K, n, kind)</code>; accepts an array of \(x\) to compute a whole curve at once</td></tr>
+  <tr><td><code>mrna_derivative(m, r, gamma_m)</code></td><td>Level 2: \(dm/dt\)</td></tr>
+  <tr><td><code>mrna_steady_state(r, gamma_m)</code></td><td>Level 2: \(m^* = r/\gamma_m\)</td></tr>
+  <tr><td><code>protein_derivative(p, m, beta, gamma_p)</code></td><td>Level 3: \(dp/dt\)</td></tr>
+  <tr><td><code>protein_steady_state(m, beta, gamma_p)</code></td><td>Level 3: \(p^* = \beta m/\gamma_p\)</td></tr>
+</table></div>
+<p class="small muted">Every function checks its inputs and raises <code>ValueError</code> with a clear
+message for negative concentrations or rates, \(K \le 0\), \(n \le 0\), or
+\(r_{\text{basal}} \ge r_{\max}\). The website shows these messages instead of crashing.</p>
+
+<h3><code>gillespie.py</code>: the stochastic simulation</h3>
+<div class="table-wrap"><table>
+  <tr><th>Function</th><th>What it does</th></tr>
+  <tr><td><code>gillespie(r, gamma_m, beta, gamma_p, t_max, m0, p0, seed, autorepression, n_points)</code></td><td>simulates one cell and returns <code>(times, m, p)</code> sampled at <code>n_points</code> evenly spaced times; <code>autorepression = (K, n, r_basal)</code> turns on negative feedback</td></tr>
+  <tr><td><code>steady_state_stats(…, t_max, t_burn, …)</code></td><td>runs one long simulation and returns the time-weighted mean, variance and Fano factor of \(m\) and \(p\), ignoring the first <code>t_burn</code></td></tr>
+  <tr><td><code>check_seed(seed)</code></td><td>a seed must be <code>None</code> (random) or 0 to 2<sup>32</sup> − 1; the same seed always gives the same run</td></tr>
+</table></div>
+
+<h3><code>noise_theory.py</code>: the paper's formulas</h3>
+<div class="table-wrap"><table>
+  <tr><th>Function</th><th>What it does</th></tr>
+  <tr><td><code>eq1(r, gamma_m, beta, gamma_p)</code></td><td>the paper's Eq. 1: steady-state protein mean and Fano factor without feedback</td></tr>
+  <tr><td><code>feedback_rate(p, r, K, n, r_basal)</code></td><td>transcription rate when the protein represses its own gene</td></tr>
+  <tr><td><code>feedback_steady_state(…)</code></td><td>solves \(p = r(p)\,b/\gamma_p\) by bisection</td></tr>
+  <tr><td><code>eq3(…, K, n, r_basal)</code></td><td>the paper's Eq. 3: mean and Fano factor with feedback</td></tr>
+  <tr><td><code>predict(…, autorepression)</code></td><td>picks Eq. 1 or Eq. 3</td></tr>
+  <tr><td><code>moments(r, gamma_m, beta, gamma_p, times, m0, p0)</code></td><td>the mean and variance of \(m\) and \(p\) at every time, from the paper's moment equations (the simulator's shaded band)</td></tr>
+</table></div>
+
+<h3>Other modules</h3>
+<div class="table-wrap"><table>
+  <tr><th>Function</th><th>What it does</th></tr>
+  <tr><td><code>cascade.cascade_stats(k_r1, k_r_max, k_d, b, …)</code></td><td>Gillespie simulation of a chain of genes, each activated by the previous gene's protein (Fig. 5); returns each protein's mean and Fano factor</td></tr>
+  <tr><td><code>parameter_file.parse_parameters(text)</code></td><td>reads <code>name = value</code> lines (the simulator's “Load from text file”), reporting mistakes with the line number</td></tr>
+  <tr><td><code>parameter_file.uses_feedback(values)</code></td><td>whether a file turns feedback on, off, or doesn't say</td></tr>
+  <tr><td><code>interactive.run()</code></td><td>command-line calculator for Levels 1–3, re-asking on invalid input</td></tr>
+</table></div>
+<p>The web server (<code>app.py</code>) only turns web requests into calls to these functions; its
+endpoints are listed at <a href="/docs">/docs</a>.</p>
+
+<!-- ------------------------------------------------------------------ -->
+<h2 id="gillespie">4. The Gillespie algorithm</h2>
+
+<p>The rate equations treat \(m\) and \(p\) as smooth amounts. In a real cell they are whole numbers
+of molecules, and each reaction happens at a random moment. Gillespie's algorithm (1977) simulates
+exactly this: it jumps from one reaction to the next, picking <b>when</b> the next reaction happens
+and <b>which</b> one it is, with the correct probabilities.</p>
+
+<h3>The four reactions</h3>
+<p>Each reaction has a <b>propensity</b> \(a_j\): its probability per unit time of happening, given
+the current numbers of molecules.</p>
+<div class="table-wrap"><table>
+  <tr><th>\(j\)</th><th>Reaction</th><th>Propensity \(a_j\)</th><th>Change</th></tr>
+  <tr><td>1</td><td>transcription: gene → gene + mRNA</td><td>\(r\) (or \(r(p)\) with feedback)</td><td>\(m \to m + 1\)</td></tr>
+  <tr><td>2</td><td>mRNA decay</td><td>\(\gamma_m\, m\)</td><td>\(m \to m - 1\)</td></tr>
+  <tr><td>3</td><td>translation: mRNA → mRNA + protein</td><td>\(\beta\, m\)</td><td>\(p \to p + 1\)</td></tr>
+  <tr><td>4</td><td>protein decay</td><td>\(\gamma_p\, p\)</td><td>\(p \to p - 1\)</td></tr>
+</table></div>
+<p>Decay propensities grow with the number of molecules, since each molecule can decay. Translation
+grows with \(m\), since each mRNA can be translated.</p>
+
+<h3>One step</h3>
+<ol>
+  <li><b>Add up the propensities:</b> \(a_0 = a_1 + a_2 + a_3 + a_4\).</li>
+  <li><b>When:</b> draw a uniform random number \(u_1\) in \([0, 1)\). The waiting time to the next reaction is
+    $$\tau = -\frac{\ln(1 - u_1)}{a_0},$$
+    an exponential random number with mean \(1/a_0\).</li>
+  <li><b>Which:</b> draw \(u_2\) and pick the reaction whose slice of \([0, a_0)\) contains \(u_2\,a_0\):
+    reaction 1 if \(u_2 a_0 < a_1\), reaction 2 if it is below \(a_1 + a_2\), and so on. Reaction \(j\)
+    is chosen with probability \(a_j/a_0\).</li>
+  <li><b>Update:</b> \(t \to t + \tau\), and change \(m\) or \(p\) as in the table.</li>
+  <li><b>Repeat</b> until \(t\) reaches the end time.</li>
+</ol>
+
+<h3>Why it is exact</h3>
+<p>Each reaction behaves like an independent alarm that rings at a random time, with rate \(a_j\).
+The first of several independent exponential alarms rings after an exponential time whose rate is
+the sum of their rates (\(a_0\)), and it is alarm \(j\) with probability \(a_j/a_0\). Steps 2 and 3
+sample exactly these two facts, so no time step or approximation is involved. That is why the
+simulation can be compared directly with the paper's exact formulas.</p>
+
+<h3>Turning a run into numbers</h3>
+<ul>
+  <li><b>For the graph</b>, the state is recorded at evenly spaced times (1001 points by default).
+    Between reactions nothing changes, so each point is simply the state at that moment.</li>
+  <li><b>For the mean and Fano factor</b>, every state is weighted by how long the cell stayed in it:
+    $$\langle p\rangle = \frac{1}{T}\sum_k p_k\,\Delta t_k, \qquad
+      \text{Var}(p) = \frac{1}{T}\sum_k p_k^2\,\Delta t_k - \langle p\rangle^2,$$
+    leaving out the start (the “burn-in”) before the cell reaches steady state.</li>
+</ul>
+
+<!-- ------------------------------------------------------------------ -->
+<h2 id="demo">5. Step through it yourself</h2>
+
+<p>This runs the same algorithm in your browser, one reaction at a time, with the simulator's default
+values: \(r = 1\), \(\gamma_m = 0.5\), \(\beta = 10\), \(\gamma_p = 0.05\), starting with no molecules.</p>
+
+<div class="widget" id="gdemo">
+  <div class="controls">
+    <button id="g1">1 step</button>
+    <button id="g10">10 steps</button>
+    <button id="g200">200 steps</button>
+    <button id="greset">Reset</button>
+  </div>
+  <div class="gstate">
+    <div><span>time t</span><b id="gt">0</b></div>
+    <div><span>mRNA m</span><b id="gm">0</b></div>
+    <div><span>protein p</span><b id="gp">0</b></div>
+    <div><span>steps taken</span><b id="gn">0</b></div>
+  </div>
+  <div class="bars" id="gbars"></div>
+  <div class="steplog" id="glog">Press <b>1 step</b> to see one reaction chosen.</div>
+  <div class="plot" id="gplot"></div>
+</div>
+
+<!-- ------------------------------------------------------------------ -->
+<h2 id="code">6. The code</h2>
+
+<p>The core loop of <code>_simulate()</code> in <code>gillespie.py</code>, slightly shortened (the
+recording of grid points and time-weighted sums is left out):</p>
+<pre><code>while True:
+    <span class="c"># propensities of the four reactions</span>
+    if feedback:
+        a1 = r_basal + (r - r_basal) / (1.0 + (p / K) ** n)   <span class="c"># r(p): protein represses its gene</span>
+    else:
+        a1 = r
+    a2 = gamma_m * m
+    a3 = beta * m
+    a4 = gamma_p * p
+    a_total = a1 + a2 + a3 + a4
+
+    <span class="c"># when: exponential waiting time with rate a_total</span>
+    if a_total &gt; 0:
+        t_next = t - math.log(1.0 - random.random()) / a_total
+    else:
+        t_next = t_max                                    <span class="c"># nothing can happen any more</span>
+    t_next = min(t_next, t_max)
+    ...                                                   <span class="c"># record the state held on [t, t_next)</span>
+    t = t_next
+    if t &gt;= t_max:
+        break
+
+    <span class="c"># which: reaction j with probability a_j / a_total</span>
+    u = random.random() * a_total
+    if u &lt; a1:
+        m += 1                                            <span class="c"># transcription</span>
+    elif u &lt; a1 + a2:
+        m -= 1                                            <span class="c"># mRNA decay</span>
+    elif u &lt; a1 + a2 + a3:
+        p += 1                                            <span class="c"># translation</span>
+    else:
+        p -= 1                                            <span class="c"># protein decay</span></code></pre>
+
+<ul>
+  <li><b><code>1 − u</code> instead of <code>u</code>:</b> <code>random.random()</code> can return 0,
+    and \(\ln 0\) is undefined; \(1 - u\) is never 0.</li>
+  <li><b>Speed:</b> a single run can need millions of steps, so the loop is compiled to machine code
+    with <a href="https://numba.pydata.org/">numba</a> (about 60 times faster than plain Python).
+    Without numba the same code runs as ordinary Python.</li>
+  <li><b>Safety:</b> before running, the server estimates the number of reactions and refuses runs
+    above 2 × 10<sup>8</sup>, so a request like \(t = 10^{12}\) gets a message instead of tying up
+    the server.</li>
+</ul>
+
+<!-- ------------------------------------------------------------------ -->
+<h2 id="checks">7. How the code is checked</h2>
+
+<p>The project has 103 automated tests (<code>python3 -m unittest</code>). The simulation is random,
+so each statistical check allows a margin of a few standard errors, and fixed seeds make the results
+repeatable.</p>
+<div class="table-wrap"><table>
+  <tr><th>Check</th><th>Exact answer it must match</th></tr>
+  <tr><td>only transcription switched on</td><td>\(m(T)\) is Poisson: mean = variance = \(rT\)</td></tr>
+  <tr><td>only mRNA decay switched on</td><td>average \(m(t) = m_0\,e^{-\gamma_m t}\)</td></tr>
+  <tr><td>average over 2000 cells from an empty start</td><td>the exact solution of the rate equations</td></tr>
+  <tr><td>steady state, three parameter sets</td><td>\(\langle m\rangle = r/\gamma_m\), Fano(\(m\)) = 1, \(\langle p\rangle = r\beta/(\gamma_m\gamma_p)\), Fano(\(p\)) = \(1 + \beta/(\gamma_m + \gamma_p)\)</td></tr>
+  <tr><td>steady-state mRNA distribution</td><td>Poisson with mean \(r/\gamma_m\), value by value</td></tr>
+  <tr><td>the paper's figures</td><td>Eqs. 1–3 and the moment equations (see the <a href="/question#results">results</a>)</td></tr>
+  <tr><td>Level 1–3 special cases from the proposal</td><td>the table in <a href="#level1">section 1</a>; \(m^* = 2\), \(p^* = 4\)</td></tr>
+  <tr><td>bad input</td><td>a clear error message, never a crash</td></tr>
+</table></div>
+</main>
+
+<footer>02-120 Programming for Scientists final project · Quentin Luo ·
+  <a href="https://github.com/Quentin-Luo-yluo4/02120_Project_QuentinLuo">source code</a></footer>
+
+<script>
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+function layout(extra) {
+  const axis = { gridcolor: css("--border"), zerolinecolor: css("--border"), linecolor: css("--border"), color: css("--muted") };
+  return { paper_bgcolor: "rgba(0,0,0,0)", plot_bgcolor: "rgba(0,0,0,0)", font: { color: css("--text") },
+           margin: { l: 55, r: 15, t: 10, b: 45 }, xaxis: { ...axis }, yaxis: { ...axis }, ...extra,
+           legend: { orientation: "h", y: 1.02, yanchor: "bottom", x: 0 } };
+}
+const PLOT_CONFIG = { responsive: true, displaylogo: false, displayModeBar: false };
+
+// ---------- Level 1: Hill function curve from the server ----------
+const hK = document.getElementById("hK"), hn = document.getElementById("hn");
+const hillOut = document.getElementById("hillout");
+let hillTimer = null, hillId = 0;
+function hillKind() { return document.querySelector("input[name=kind]:checked").value; }
+async function drawHill() {
+  const K = Number(hK.value), n = Number(hn.value), kind = hillKind();
+  document.getElementById("hKo").textContent = K;
+  document.getElementById("hno").textContent = n;
+  const id = ++hillId;
+  let data;
+  try {
+    const res = await fetch("/api/rate-curve", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ factors: [{ x: 0, K, n, kind }], x_min: 0, x_max: 100, n_points: 401 }) });
+    data = await res.json();
+    if (!res.ok) throw new Error(data.error || "request failed");
+  } catch (e) {
+    if (id === hillId) hillOut.textContent = "Could not reach the server: " + e.message;
+    return;
+  }
+  if (id !== hillId) return;
+  Plotly.react("hillplot", [
+    { x: data.x, y: data.r, mode: "lines", line: { color: css("--accent"), width: 2.5 }, name: "r(x)" },
+    { x: [K, K], y: [0, 1], mode: "lines", line: { color: css("--muted"), width: 1, dash: "dot" }, hoverinfo: "skip", name: "x = K" },
+  ], layout({ showlegend: false, xaxis: { ...layout().xaxis, title: "TF concentration x" },
+              yaxis: { ...layout().yaxis, title: "transcription rate r(x)", range: [0, 1.05] } }), PLOT_CONFIG);
+  const at = x => data.r[Math.round(x / 100 * (data.x.length - 1))];
+  hillOut.innerHTML = `r(0) = <b>${at(0).toFixed(4)}</b> · r(K) = <b>${at(K).toFixed(4)}</b> ` +
+    `(halfway between r<sub>basal</sub> = 0.001 and r<sub>max</sub> = 1) · r(100) = <b>${at(100).toFixed(4)}</b>`;
+}
+function scheduleHill() { clearTimeout(hillTimer); hillTimer = setTimeout(drawHill, 120); }
+[hK, hn].forEach(el => el.addEventListener("input", scheduleHill));
+document.querySelectorAll("input[name=kind]").forEach(el => el.addEventListener("change", drawHill));
+drawHill();
+
+// ---------- Gillespie step-through demo (same algorithm as gillespie.py) ----------
+const P = { r: 1, gamma_m: 0.5, beta: 10, gamma_p: 0.05 };
+const NAMES = ["transcription (m + 1)", "mRNA decay (m − 1)", "translation (p + 1)", "protein decay (p − 1)"];
+const FORMULAS = ["r", "γₘ·m", "β·m", "γₚ·p"];
+let G;
+function resetDemo() {
+  G = { t: 0, m: 0, p: 0, steps: 0, ts: [0], ms: [0], ps: [0], last: null };
+  showDemo();
+}
+function propensities() { return [P.r, P.gamma_m * G.m, P.beta * G.m, P.gamma_p * G.p]; }
+function step() {
+  const a = propensities(), a0 = a.reduce((s, v) => s + v, 0);
+  const u1 = Math.random(), tau = -Math.log(1 - u1) / a0;
+  const u2 = Math.random(), target = u2 * a0;
+  let j = 0, c = a[0];
+  while (target >= c && j < 3) c += a[++j];
+  G.t += tau;
+  if (j === 0) G.m++; else if (j === 1) G.m--; else if (j === 2) G.p++; else G.p--;
+  G.steps++;
+  G.ts.push(G.t); G.ms.push(G.m); G.ps.push(G.p);
+  G.last = { a, a0, u1, tau, u2, target, j };
+}
+function showDemo() {
+  const f = (v, d = 3) => Number(v).toFixed(d);
+  document.getElementById("gt").textContent = f(G.t, 2);
+  document.getElementById("gm").textContent = G.m;
+  document.getElementById("gp").textContent = G.p;
+  document.getElementById("gn").textContent = G.steps;
+  // propensities for the NEXT step, and which reaction the LAST step chose
+  const a = propensities(), a0 = a.reduce((s, v) => s + v, 0);
+  document.getElementById("gbars").innerHTML = a.map((v, i) => {
+    const chosen = G.last && G.last.j === i ? " class=\"chosen\"" : "";
+    return `<span${chosen}>a${i + 1} = ${FORMULAS[i]}</span>` +
+      `<div class="bar"><i style="width:${(100 * v / a0).toFixed(1)}%"></i></div>` +
+      `<span${chosen}>${f(v)} (${(100 * v / a0).toFixed(0)}%)</span>`;
+  }).join("");
+  const L = G.last;
+  document.getElementById("glog").innerHTML = L
+    ? `Last step: a₀ = <b>${f(L.a0)}</b>; u₁ = ${f(L.u1)} gave waiting time τ = −ln(1 − u₁)/a₀ = <b>${f(L.tau)}</b>; ` +
+      `u₂·a₀ = ${f(L.target)} fell in the slice of reaction ${L.j + 1}: <b>${NAMES[L.j]}</b>. ` +
+      `<span class="muted">Bars show the propensities for the next step.</span>`
+    : `Press <b>1 step</b> to see one reaction chosen. Bars show the propensities for the next step: ` +
+      `with no molecules, only transcription can happen.`;
+  Plotly.react("gplot", [
+    { x: G.ts, y: G.ps, name: "protein p", mode: "lines", line: { color: css("--protein"), shape: "hv" } },
+    { x: G.ts, y: G.ms, name: "mRNA m", mode: "lines", yaxis: "y2", line: { color: css("--mrna"), shape: "hv" } },
+  ], layout({ xaxis: { ...layout().xaxis, title: "time t" },
+              yaxis: { ...layout().yaxis, title: { text: "protein", font: { color: css("--protein") } }, rangemode: "tozero" },
+              yaxis2: { ...layout().yaxis, title: { text: "mRNA", font: { color: css("--mrna") } }, overlaying: "y",
+                        side: "right", rangemode: "tozero", showgrid: false },
+              margin: { l: 55, r: 55, t: 10, b: 45 },
+              // the arrays above grow in place, so tell Plotly the data changed
+              datarevision: G.steps }), PLOT_CONFIG);
+}
+function run(k) { for (let i = 0; i < k; i++) step(); showDemo(); }
+document.getElementById("g1").addEventListener("click", () => run(1));
+document.getElementById("g10").addEventListener("click", () => run(10));
+document.getElementById("g200").addEventListener("click", () => run(200));
+document.getElementById("greset").addEventListener("click", resetDemo);
+resetDemo();
+</script>
+</body>
+</html>

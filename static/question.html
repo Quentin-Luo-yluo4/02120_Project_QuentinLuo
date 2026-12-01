@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Question and Paper</title>
+<link rel="stylesheet" href="/static/pages.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js"
+  onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true}, {left: '\\(', right: '\\)', display: false}]})"></script>
+</head>
+<body>
+<nav class="topnav"><div class="inner">
+  <span class="brand">Gene expression noise</span>
+  <a href="/">Simulator</a>
+  <a href="/question" aria-current="page">Question &amp; paper</a>
+  <a href="/methods">Functions &amp; Gillespie</a>
+</div></nav>
+
+<main>
+<h1>The scientific question and the paper</h1>
+<p class="lede">What this project asks, which research paper it builds on, and what the
+simulation found.</p>
+
+<div class="toc">On this page
+  <ol>
+    <li><a href="#question">The question</a></li>
+    <li><a href="#randomness">Why the average is not the whole answer</a></li>
+    <li><a href="#paper">The paper: Thattai &amp; van Oudenaarden (2001)</a></li>
+    <li><a href="#connection">How the paper fits the question</a></li>
+    <li><a href="#parameters">The paper's parameters</a></li>
+    <li><a href="#results">Replicating the paper</a></li>
+    <li><a href="#answer">The answer</a></li>
+  </ol>
+</div>
+
+<!-- ------------------------------------------------------------------ -->
+<h2 id="question">1. The question</h2>
+
+<blockquote class="question">
+  How will the concentration of transcription factors change the rate of protein production
+  in prokaryotes?
+  <cite>Scientific question from the project proposal</cite>
+</blockquote>
+
+<p>A gene's protein is made in two steps: the DNA is <b>transcribed</b> into mRNA, and each mRNA is
+<b>translated</b> into protein. Transcription factors (TFs) are proteins that bind near the gene and
+control the first step. An <b>activator</b> speeds transcription up as its concentration rises; a
+<b>repressor</b> slows it down. Both mRNA and protein are also continually broken down.</p>
+
+<svg class="diagram" viewBox="0 0 640 230" role="img"
+     aria-label="Diagram: a transcription factor x controls the gene; the gene makes mRNA at rate r(x); each mRNA makes protein at rate beta times m; mRNA and protein decay at rates gamma_m m and gamma_p p; optionally the protein represses its own gene.">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+    <marker id="arr-fb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" style="fill: var(--accent)"/>
+    </marker>
+  </defs>
+  <g fill="none" stroke="currentColor" stroke-width="1.5">
+    <rect x="20" y="80" width="130" height="50" rx="8"/>
+    <rect x="265" y="80" width="110" height="50" rx="8" style="stroke: var(--mrna)"/>
+    <rect x="490" y="80" width="130" height="50" rx="8" style="stroke: var(--protein)"/>
+    <line x1="150" y1="105" x2="262" y2="105" marker-end="url(#arr)"/>
+    <line x1="375" y1="105" x2="487" y2="105" marker-end="url(#arr)"/>
+    <line x1="320" y1="130" x2="320" y2="178" marker-end="url(#arr)"/>
+    <line x1="555" y1="130" x2="555" y2="178" marker-end="url(#arr)"/>
+    <line x1="85" y1="190" x2="85" y2="133" marker-end="url(#arr)"/>
+    <path d="M555 80 C 555 40, 90 40, 85 77" stroke-dasharray="5 4" style="stroke: var(--accent)" marker-end="url(#arr-fb)"/>
+  </g>
+  <g fill="currentColor" font-size="14" text-anchor="middle" font-family="system-ui, sans-serif">
+    <text x="85" y="110" font-weight="600">gene (DNA)</text>
+    <text x="320" y="110" font-weight="600" style="fill: var(--mrna)">mRNA m</text>
+    <text x="555" y="110" font-weight="600" style="fill: var(--protein)">protein p</text>
+    <text x="206" y="96">transcription</text>
+    <text x="206" y="124" font-style="italic">r(x)</text>
+    <text x="431" y="96">translation</text>
+    <text x="431" y="124" font-style="italic">β·m</text>
+    <text x="320" y="196">decay  γₘ·m</text>
+    <text x="555" y="196">decay  γₚ·p</text>
+    <text x="85" y="210">transcription factor x</text>
+    <text x="85" y="226" font-size="12" class="muted" style="fill: var(--muted)">(activator or repressor)</text>
+    <text x="320" y="22" font-size="13" style="fill: var(--accent)">optional feedback: the protein represses its own gene, r(p)</text>
+  </g>
+</svg>
+
+<p>The project answers the question at three levels, each built on the one before:</p>
+<div class="cards">
+  <div class="card"><h3>Level 1: TF regulation</h3>
+    TF concentration \(x\) sets the transcription rate \(r(x)\) through Hill functions.</div>
+  <div class="card"><h3>Level 2: mRNA</h3>
+    mRNA is made at rate \(r(x)\) and decays at rate \(\gamma_m m\).</div>
+  <div class="card"><h3>Level 3: protein</h3>
+    Each mRNA makes protein at rate \(\beta\); protein decays at rate \(\gamma_p p\).</div>
+</div>
+<p>The formulas and the code are on the <a href="/methods">Functions &amp; Gillespie</a> page.</p>
+
+<!-- ------------------------------------------------------------------ -->
+<h2 id="randomness">2. Why the average is not the whole answer</h2>
+
+<p>The rate equations give the <em>average</em> protein level. At steady state it is</p>
+$$\langle p\rangle = \frac{r(x)\,\beta}{\gamma_m\,\gamma_p},$$
+<p>so a TF that changes \(r(x)\) changes the average amount of protein in proportion.</p>
+
+<p>But a bacterium has only one or a few copies of a gene, and very few mRNA molecules. With the
+parameters used in the paper (below), a cell holds on average only
+\(r/\gamma_m = 0.01 \times 120/\ln 2 \approx 1.7\) mRNA molecules of the gene. Each transcription
+and each translation is a random event, so two genetically identical cells with the same TF
+concentration end up with different amounts of protein. This cell-to-cell variation is called
+<b>noise</b>.</p>
+
+<p>So a full answer has two parts: how the TF concentration changes the <b>mean</b> protein level,
+and how it changes the <b>spread</b> around that mean. The second part needs a model that
+treats molecules one at a time, which is what the chosen paper provides.</p>
+
+<!-- ------------------------------------------------------------------ -->
+<h2 id="paper">3. The paper: Thattai &amp; van Oudenaarden (2001)</h2>
+
+<div class="card">
+  <p><b>M. Thattai and A. van Oudenaarden, “Intrinsic noise in gene regulatory networks.”</b>
+  <i>Proceedings of the National Academy of Sciences</i> 98(15):8614–8619, 2001.
+  doi:<a href="https://doi.org/10.1073/pnas.151588598">10.1073/pnas.151588598</a> ·
+  <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC37484/">free full text (PubMed Central)</a></p>
+</div>
+
+<p>The paper studies <b>intrinsic noise</b>: the variation that comes from the random timing of the
+gene's own reactions, as opposed to differences between cells in their environment. It uses the
+same four reactions as this project (make mRNA, destroy mRNA, make protein, destroy protein) and
+measures noise with the <b>Fano factor</b>:</p>
+$$\text{Fano factor} = \frac{\text{variance}}{\text{mean}} = \frac{\langle\delta p^2\rangle}{\langle p\rangle}.$$
+<p>A Fano factor of 1 is the noise of a Poisson process (molecules made one at a time, independently).
+Larger values mean noisier production.</p>
+
+<h3>Two numbers that control the noise</h3>
+<div class="table-wrap"><table>
+  <tr><th>Symbol</th><th>Meaning</th><th>In this project's parameters</th></tr>
+  <tr><td>\(b\)</td><td><b>Burst size</b>: average number of proteins made from one mRNA before it decays</td><td>\(b = \beta/\gamma_m\)</td></tr>
+  <tr><td>\(\eta\)</td><td>ratio of mRNA lifetime to protein lifetime (usually small: mRNA is short-lived)</td><td>\(\eta = \gamma_p/\gamma_m\)</td></tr>
+</table></div>
+
+<h3>Main results</h3>
+<p><b>Eq. 1 (one gene, no feedback).</b> At steady state the protein mean and Fano factor are</p>
+$$\langle p\rangle = \frac{k_R\, b}{\gamma_P}, \qquad
+  \frac{\langle\delta p^2\rangle}{\langle p\rangle} = \frac{b}{1+\eta} + 1 \;\approx\; b + 1,$$
+<p>where \(k_R\) is the transcription rate (this project's \(r\)). The paper draws three lessons:</p>
+<ol>
+  <li><b>Noise is set at translation.</b> The Fano factor depends on the burst size \(b\), not on how
+    much protein there is. A gene that makes many mRNAs, each translated a few times, is quieter
+    than one that makes few mRNAs, each translated many times, even at the same mean (Fig. 1c).</li>
+  <li><b>The transcription rate changes the mean, not the Fano factor.</b> \(k_R\) appears in
+    \(\langle p\rangle\) but not in the Fano factor.</li>
+  <li><b>Negative feedback reduces noise.</b> If the protein represses its own gene, the paper's
+    Eq. 3 predicts a smaller Fano factor than a gene without feedback (Fig. 3b).</li>
+</ol>
+<p>It also shows that noise overshoots after a gene is switched on, reaching almost twice its
+steady-state value (Fig. 2), and how noise passes down a cascade of genes (Fig. 5).</p>
+
+<!-- ------------------------------------------------------------------ -->
+<h2 id="connection">4. How the paper fits the question</h2>
+
+<div class="table-wrap"><table>
+  <tr><th>In my question</th><th>In the paper</th></tr>
+  <tr><td>TF concentration \(x\) sets the transcription rate \(r(x)\) (Level 1)</td>
+      <td>The transcription rate \(k_R\). Conclusion 2 says exactly what changing it does: the mean
+      changes, the Fano factor does not.</td></tr>
+  <tr><td>A repressor's Hill function \(K^n/(K^n + x^n)\)</td>
+      <td>Autoregulation (Fig. 3): the protein is its <i>own</i> repressor, with
+      \(k_R/k_R^{\max} = 1/(1 + [p/K_d]^n)\), the same Hill function with \(x = p\).</td></tr>
+  <tr><td>An activator's Hill function with \(n = 1\)</td>
+      <td>Cascades (Fig. 5): each gene's protein activates the next gene hyperbolically.</td></tr>
+  <tr><td>mRNA and protein rate equations (Levels 2–3)</td>
+      <td>The same four reactions, simulated one molecule at a time.</td></tr>
+</table></div>
+
+<p>The paper also gives <b>exact formulas</b> (Eqs. 1–3 and the time-dependent moment equations) to
+compare against. That makes it a strong test: if the project's Gillespie simulation is right, its
+measured mean and noise must land on the paper's curves.</p>
+
+<!-- ------------------------------------------------------------------ -->
+<h2 id="parameters">5. The paper's parameters</h2>
+
+<p>The base case comes from the captions of Fig. 1c and Fig. 2. The paper gives half-lives and a
+burst size; the simulation needs rates, so each is converted (time in seconds):</p>
+
+<div class="table-wrap"><table>
+  <tr><th>Paper</th><th>This project</th><th class="num">Value</th></tr>
+  <tr><td>transcription rate \(k_R = 0.01\ \text{s}^{-1}\)</td><td>\(r\)</td><td class="num">0.01</td></tr>
+  <tr><td>mRNA half-life 2 min</td><td>\(\gamma_m = \ln 2 / 120\)</td><td class="num">0.0057762265</td></tr>
+  <tr><td>burst size \(b = 20\)</td><td>\(\beta = b\,\gamma_m\)</td><td class="num">0.1155245301</td></tr>
+  <tr><td>protein half-life 1 h</td><td>\(\gamma_p = \ln 2 / 3600\)</td><td class="num">0.0001925409</td></tr>
+  <tr><td>steady state after 10 protein half-lives (Methods)</td><td>\(t\)</td><td class="num">36000</td></tr>
+</table></div>
+
+<p>With these values Eq. 1 predicts a mean of <b>1039</b> proteins and a Fano factor of
+<b>20.35</b>. The feedback example uses the Fig. 3b caption: burst size 10, unrepressed mean 1,200,
+\(K_d = 800\), \(n = 2\), which Eq. 3 predicts gives a mean of 689 and a Fano factor of 5.78.</p>
+
+<p>Each case is a parameter file you can download and open with <b>Load from text file</b> on the
+<a href="/">simulator</a>:</p>
+<div class="table-wrap"><table>
+  <tr><th>File</th><th>What it shows</th></tr>
+  <tr><td><a href="/parameter_files/paper_parameters.txt" download>paper_parameters.txt</a></td><td>the base case above (b = 20)</td></tr>
+  <tr><td><a href="/parameter_files/paper_small_bursts.txt" download>paper_small_bursts.txt</a></td><td>same mean, smaller bursts (b = 5): Fano 20.35 → 5.84. Lesson 1. (Its \(k_R = 0.04\) is chosen to keep the mean equal; it is outside the range the paper tested.)</td></tr>
+  <tr><td><a href="/parameter_files/paper_more_transcription.txt" download>paper_more_transcription.txt</a></td><td>twice the transcription rate: mean 1039 → 2077, Fano unchanged. Lesson 2.</td></tr>
+  <tr><td><a href="/parameter_files/paper_feedback_parameters.txt" download>paper_feedback_parameters.txt</a></td><td>negative feedback (Fig. 3b): mean 689, Fano 5.78</td></tr>
+  <tr><td><a href="/parameter_files/paper_no_feedback_same_mean.txt" download>paper_no_feedback_same_mean.txt</a></td><td>the same mean without feedback: Fano 10.68. Lesson 3.</td></tr>
+</table></div>
+
+<!-- ------------------------------------------------------------------ -->
+<h2 id="results">6. Replicating the paper</h2>
+
+<p>The project's Gillespie simulation was run with the parameters from each figure caption and
+compared with the paper's formulas. A point counts as a <b>match</b> if the simulation is within
+3 standard errors of the formula.</p>
+
+<div class="table-wrap"><table>
+  <tr><th>Figure</th><th>What it shows</th><th>Result</th></tr>
+  <tr><td>Fig. 1c</td><td>noise vs mean as burst size, transcription rate and protein lifetime vary</td><td class="ok">24 / 24 match</td></tr>
+  <tr><td>Fig. 2</td><td>noise over time after the gene switches on</td><td class="ok">100 / 100 match</td></tr>
+  <tr><td>Figs. 3a, 4a–b</td><td>protein distributions with and without feedback</td><td>mean 1199 vs 1200, SD 111.8 vs 113.2 (no feedback); 688 vs 689, 62.2 vs 63.1 (feedback)</td></tr>
+  <tr><td>Fig. 3b</td><td>feedback lowers noise</td><td>28 / 44 match (see below)</td></tr>
+  <tr><td>Fig. 5</td><td>noise passed down a 6-gene cascade</td><td class="ok">24 / 24 match</td></tr>
+</table></div>
+
+<figure>
+  <img src="/figures/fig1b_bursts.png" alt="A simulated protein trajectory rising in steps: flat stretches broken by sudden jumps." loading="lazy">
+  <figcaption><b>Protein is made in bursts.</b> One simulated cell with b = 20: each mRNA produces a
+  quick burst of proteins, then nothing happens until the next mRNA is made.</figcaption>
+</figure>
+
+<figure>
+  <img src="/figures/fig1c_mean_vs_noise.png" alt="Fano factor against mean protein. Varying burst size moves points along a steep line from 5 to 40; varying transcription rate or protein half-life keeps the Fano factor near 20." loading="lazy">
+  <figcaption><b>Fig. 1c replicated.</b> Lines: the paper's Eq. 1. Symbols: this project's simulation.
+  Changing the burst size b (circles) changes the noise; changing the transcription rate
+  (triangles) changes only the mean, so those points lie on a flat line.</figcaption>
+</figure>
+
+<figure>
+  <img src="/figures/fig2_replication.png" alt="Fano factor against time after the gene switches on, for two mRNA half-lives. Both curves rise above the steady-state value before slowly settling, and the simulated points follow the exact curves." loading="lazy">
+  <figcaption><b>Fig. 2 replicated.</b> After the gene switches on, the noise overshoots its
+  steady-state value (dotted line). The simulated points (10,000 cells each) follow the exact
+  theory for both mRNA half-lives.</figcaption>
+</figure>
+
+<figure>
+  <img src="/figures/fig3b_feedback.png" alt="Fano factor against mean protein with feedback. All points lie below the unrepressed star; points follow the Eq. 3 lines." loading="lazy">
+  <figcaption><b>Fig. 3b replicated.</b> With feedback, every point is less noisy than the unrepressed
+  gene (star). All 16 misses are for very steep feedback (n ≥ 6) or very strong repression
+  (K<sub>d</sub> = 100), where the simulation is 3–14 % noisier than Eq. 3. The paper derives Eq. 3 by
+  approximating the feedback curve with a straight line, exact only “in the limit of small
+  fluctuations”, so a gap is expected exactly there.</figcaption>
+</figure>
+
+<!-- ------------------------------------------------------------------ -->
+<h2 id="answer">7. The answer</h2>
+
+<p>Putting the model, the paper and the simulation together:</p>
+<ol>
+  <li><b>The mean.</b> TF concentration sets the transcription rate through a Hill function, and the
+    average protein level is proportional to that rate: \(\langle p\rangle = r(x)\,\beta/(\gamma_m\gamma_p)\).
+    A repressor lowers it as \(x\) rises; an activator raises it.</li>
+  <li><b>The noise.</b> Changing the transcription rate does not change the Fano factor, which is set
+    by the burst size \(b = \beta/\gamma_m\). So a TF changes how much protein a cell makes but not
+    the Fano factor. Because the <i>relative</i> spread is
+    \(\sqrt{\text{Fano}/\langle p\rangle}\), more transcription still makes the protein level
+    relatively steadier: doubling the rate in the paper's base case lowers it from 14 % to 10 %.</li>
+  <li><b>Feedback.</b> When the protein is its own repressor, production slows whenever the protein
+    level runs high and speeds up when it runs low, which lowers the noise: at the same mean of 689
+    proteins the Fano factor falls from 10.68 to 5.78.</li>
+</ol>
+<p>Try it yourself on the <a href="/">simulator</a>, or see how the simulation works on the
+<a href="/methods">Functions &amp; Gillespie</a> page.</p>
+</main>
+
+<footer>02-120 Programming for Scientists final project · Quentin Luo ·
+  <a href="https://github.com/Quentin-Luo-yluo4/02120_Project_QuentinLuo">source code</a></footer>
+</body>
+</html>

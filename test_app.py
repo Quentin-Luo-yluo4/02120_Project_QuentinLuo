@@ -501,6 +501,51 @@ class TestBugFixes2(unittest.TestCase):
         self.assertAlmostEqual(data["det_m"][-1], p_star * gamma_p / beta, delta=0.001)
 
 
+class TestPages(unittest.TestCase):
+    """The three web pages, their navigation, and every local file they link to."""
+
+    PAGES = {"/": "Gene expression grapher",
+             "/question": "The scientific question and the paper",
+             "/methods": "The functions and the Gillespie algorithm"}
+
+    def test_pages_load_and_link_to_each_other(self):
+        for path, heading in self.PAGES.items():
+            with self.subTest(path):
+                response = client.get(path)
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("text/html", response.headers["content-type"])
+                self.assertIn(heading, response.text)
+                for other in self.PAGES:
+                    self.assertIn(f'href="{other}"', response.text)
+
+    def test_every_local_link_and_image_works(self):
+        import re
+        targets = set()
+        for path in self.PAGES:
+            html = client.get(path).text
+            targets |= {t for t in re.findall(r'(?:href|src)="(/[^"#]*)', html)}
+        self.assertIn("/figures/fig2_replication.png", targets)
+        self.assertIn("/parameter_files/paper_parameters.txt", targets)
+        for target in sorted(targets):
+            with self.subTest(target):
+                self.assertEqual(client.get(target).status_code, 200)
+
+    def test_parameter_file_download_is_the_file(self):
+        response = client.get("/parameter_files/paper_parameters.txt")
+        self.assertIn("text/plain", response.headers["content-type"])
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "parameter_files", "paper_parameters.txt"), encoding="utf-8") as f:
+            self.assertEqual(response.text, f.read())
+
+    def test_only_listed_files_can_be_downloaded(self):
+        for path in ("/figures/nope.png", "/figures/..%2Fapp.py", "/parameter_files/..%2Fapp.py",
+                     "/parameter_files/app.py", "/static/../app.py"):
+            with self.subTest(path):
+                response = client.get(path)
+                self.assertEqual(response.status_code, 404)
+                self.assertNotIn("FastAPI", response.text)
+
+
 def _free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))

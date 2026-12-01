@@ -5,6 +5,10 @@ requests into function calls and the results into JSON.
 Run locally:   uvicorn app:app --reload      then open http://127.0.0.1:8000/docs
 Deploy:        Vercel detects the FastAPI `app` object automatically.
 
+Pages:  /  the simulator   /question  the question and the paper
+        /methods  the functions and the Gillespie algorithm
+        (plus /static/*, /figures/*.png and /parameter_files/*.txt that they link to)
+
 Endpoints (all return JSON):
     GET  /api/health             is the server up, and can it reach the model code?
     POST /api/steady-state       Levels 1-3: h_i, r(x), m*, p*   (same as interactive.py)
@@ -32,8 +36,9 @@ if os.environ.get("VERCEL"):
 from typing import List, Literal, Optional  # noqa: E402  (must follow the env setup)
 
 import numpy as np  # noqa: E402
-from fastapi import FastAPI, Request  # noqa: E402
-from fastapi.responses import HTMLResponse, JSONResponse  # noqa: E402
+from fastapi import FastAPI, HTTPException, Request  # noqa: E402
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse  # noqa: E402
+from fastapi.staticfiles import StaticFiles  # noqa: E402
 from pydantic import BaseModel as _PydanticModel, ConfigDict, Field  # noqa: E402
 
 from cascade import cascade_stats  # noqa: E402
@@ -72,9 +77,25 @@ NOISE_EVENT_BUDGET = 3e7       # ... shortened so all runs together stay under ~
 NOISE_MIN_LIFETIMES = 20       # below this the estimate is meaningless; refuse
 MATCH_SE = 3
 
-PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "index.html")
+HERE = os.path.dirname(os.path.abspath(__file__))
+STATIC = os.path.join(HERE, "static")
+
+
+def _files(folder, extension):
+    """{name: path} for the files in folder with this extension. Only these names
+    can be downloaded, so a request can never reach any other file on the server."""
+    folder = os.path.join(HERE, folder)
+    return {name: os.path.join(folder, name) for name in sorted(os.listdir(folder))
+            if name.endswith(extension)}
+
+
+# the replication plots shown on /question (fig2_replication.png sits in the project root)
+FIGURES = dict(_files("figures", ".png"),
+               **{"fig2_replication.png": os.path.join(HERE, "fig2_replication.png")})
+PARAMETER_FILES = _files("parameter_files", ".txt")
 
 app = FastAPI(title="Gene expression simulator")
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 
 @app.exception_handler(ValueError)
@@ -221,11 +242,43 @@ def _theory(r, gamma_m, beta, gamma_p):
 
 # ---------- endpoints ----------
 
+def _page(name):
+    with open(os.path.join(STATIC, name), encoding="utf-8") as f:
+        return HTMLResponse(f.read())
+
+
 @app.get("/", include_in_schema=False)
 def home():
     """The interactive graphing page (static/index.html)."""
-    with open(PAGE, encoding="utf-8") as f:
-        return HTMLResponse(f.read())
+    return _page("index.html")
+
+
+@app.get("/question", include_in_schema=False)
+def question_page():
+    """The scientific question and the research paper."""
+    return _page("question.html")
+
+
+@app.get("/methods", include_in_schema=False)
+def methods_page():
+    """The model's functions and the Gillespie algorithm."""
+    return _page("methods.html")
+
+
+@app.get("/figures/{name}", include_in_schema=False)
+def figure(name: str):
+    if name not in FIGURES:
+        raise HTTPException(status_code=404, detail="no such figure")
+    return FileResponse(FIGURES[name], media_type="image/png")
+
+
+@app.get("/parameter_files/{name}", include_in_schema=False)
+def parameter_file_download(name: str):
+    """The example parameter files, for the simulator's "Load from text file"."""
+    if name not in PARAMETER_FILES:
+        raise HTTPException(status_code=404, detail="no such parameter file")
+    return FileResponse(PARAMETER_FILES[name], media_type="text/plain; charset=utf-8",
+                        filename=name)
 
 
 @app.get("/api/health")
