@@ -26,13 +26,14 @@ website.
 
 Open https://02120-project-quentinluo.vercel.app. Nothing to install.
 
-It has three pages:
+It has three pages, linked from a bar at the top of every page (the "Gene Expression
+Simulator" headline returns to the first one):
 
 | Page | What it covers |
 |---|---|
-| [Simulator](https://02120-project-quentinluo.vercel.app/) | the interactive graph (below) |
-| [Question & paper](https://02120-project-quentinluo.vercel.app/question) | the scientific question, the Thattai & van Oudenaarden paper, how it fits the question, its parameters, the replication results and the answer |
+| [Question & paper](https://02120-project-quentinluo.vercel.app/) (home page) | the scientific question, the Thattai & van Oudenaarden paper, how it fits the question, its parameters, the replication results and the answer |
 | [Functions & Gillespie](https://02120-project-quentinluo.vercel.app/methods) | the three levels and their formulas (with a live Hill-function plot), every function in the code, and the Gillespie algorithm with a step-by-step demo |
+| [Simulator](https://02120-project-quentinluo.vercel.app/simulator) | the interactive graph (below) |
 
 The simulator works like a graphing calculator: type a parameter or drag its slider, and
 the graph redraws immediately. There is no Submit button.
@@ -168,8 +169,8 @@ pip install scipy matplotlib                    # for replicate_*.py and try_par
 
 | Task | Command |
 |---|---|
-| Run the website locally | `uvicorn app:app --reload`, then open http://127.0.0.1:8000 |
-| Run all tests (107 tests, a few seconds) | `python3 -m unittest` |
+| Run the website locally | `uvicorn app:app --reload`, then open http://127.0.0.1:8000 (simulator at `/simulator`) |
+| Run all tests (109 tests, a few seconds) | `python3 -m unittest` |
 | Test the deployed website | `APP_URL=https://02120-project-quentinluo.vercel.app python3 -m unittest -v test_app.TestLiveServer` |
 | Replicate Figs. 1, 3, 4, 5 (a few minutes) | `python3 replicate_figures.py` |
 | Replicate Fig. 2 (about a minute) | `python3 replicate_fig2.py` |
@@ -187,7 +188,8 @@ pip install scipy matplotlib                    # for replicate_*.py and try_par
 | `parameter_file.py` | reads `name = value` parameter files |
 | `app.py` | the web server (FastAPI) |
 | `static/index.html` | the simulator page |
-| `static/question.html`, `static/methods.html`, `static/pages.css` | the question & paper page and the functions & Gillespie page |
+| `static/question.html`, `static/methods.html`, `static/pages.css` | the question & paper page (home page) and the functions & Gillespie page |
+| `static/nav.css` | the top bar shared by all three pages |
 | `parameter_files/` | the paper's parameters and the comparison files |
 | `replicate_figures.py`, `replicate_fig2.py` | figure replication against the paper's formulas |
 | `try_parameters.py`, `interactive.py` | command-line tools |

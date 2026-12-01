@@ -5,8 +5,9 @@ requests into function calls and the results into JSON.
 Run locally:   uvicorn app:app --reload      then open http://127.0.0.1:8000/docs
 Deploy:        Vercel detects the FastAPI `app` object automatically.
 
-Pages:  /  the simulator   /question  the question and the paper
+Pages:  /  the question and the paper (the home page; /question redirects here)
         /methods  the functions and the Gillespie algorithm
+        /simulator  the interactive simulator
         (plus /static/*, /figures/*.png and /parameter_files/*.txt that they link to)
 
 Endpoints (all return JSON):
@@ -37,7 +38,7 @@ from typing import List, Literal, Optional  # noqa: E402  (must follow the env s
 
 import numpy as np  # noqa: E402
 from fastapi import FastAPI, HTTPException, Request  # noqa: E402
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse  # noqa: E402
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 from pydantic import BaseModel as _PydanticModel, ConfigDict, Field  # noqa: E402
 
@@ -249,14 +250,20 @@ def _page(name):
 
 @app.get("/", include_in_schema=False)
 def home():
-    """The interactive graphing page (static/index.html)."""
-    return _page("index.html")
+    """The home page: the scientific question and the research paper."""
+    return _page("question.html")
 
 
 @app.get("/question", include_in_schema=False)
 def question_page():
-    """The scientific question and the research paper."""
-    return _page("question.html")
+    """The question page's earlier address; links to it still work."""
+    return RedirectResponse("/", status_code=301)
+
+
+@app.get("/simulator", include_in_schema=False)
+def simulator_page():
+    """The interactive graphing page (static/index.html)."""
+    return _page("index.html")
 
 
 @app.get("/methods", include_in_schema=False)

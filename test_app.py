@@ -219,7 +219,7 @@ class TestParameterUpload(unittest.TestCase):
         self.assertEqual(response.status_code, 422)
 
     def test_page_has_upload_button(self):
-        self.assertIn("/api/parse-parameters", client.get("/").text)
+        self.assertIn("/api/parse-parameters", client.get("/simulator").text)
 
 
 class TestNoiseCheck(unittest.TestCase):
@@ -261,7 +261,7 @@ class TestNoiseCheck(unittest.TestCase):
         self.assertIn("too many reactions", response.json()["error"])
 
     def test_page_has_compare_and_noise_check(self):
-        page = client.get("/").text
+        page = client.get("/simulator").text
         self.assertIn("/api/noise-check", page)
         self.assertIn("Keep this run", page)
         self.assertIn("Show Thattai et al. predicted curve", page)
@@ -387,8 +387,8 @@ class TestBehaviour(unittest.TestCase):
                 "t_max": 10, "n_points": MAX_TRAJECTORY_POINTS + 1}
         self.assertEqual(client.post("/api/gillespie", json=body).status_code, 422)
 
-    def test_home_serves_graphing_page(self):
-        response = client.get("/")
+    def test_simulator_serves_graphing_page(self):
+        response = client.get("/simulator")
         self.assertEqual(response.status_code, 200)
         self.assertIn("text/html", response.headers["content-type"])
         self.assertIn("/api/time-course", response.text)  # the page calls this endpoint
@@ -504,9 +504,31 @@ class TestBugFixes2(unittest.TestCase):
 class TestPages(unittest.TestCase):
     """The three web pages, their navigation, and every local file they link to."""
 
-    PAGES = {"/": "Gene expression grapher",
-             "/question": "The scientific question and the paper",
-             "/methods": "The functions and the Gillespie algorithm"}
+    # in the order the top rail lists them
+    PAGES = {"/": "The scientific question and the paper",
+             "/methods": "The functions and the Gillespie algorithm",
+             "/simulator": "Gene expression grapher"}
+
+    def test_home_page_is_the_question_page(self):
+        self.assertIn("The scientific question and the paper", client.get("/").text)
+        old = client.get("/question", follow_redirects=False)   # earlier address
+        self.assertEqual(old.status_code, 301)
+        self.assertEqual(old.headers["location"], "/")
+
+    def test_same_top_rail_on_every_page(self):
+        import re
+        rails = set()
+        for path in self.PAGES:
+            html = client.get(path).text
+            rail = re.search(r'<nav class="topnav">.*?</nav>', html, re.S).group(0)
+            # the headline on the left goes to the question & paper page
+            self.assertIn('<a class="brand" href="/">Gene Expression Simulator</a>', rail)
+            links = re.findall(r'<a href="([^"]+)"', rail)
+            self.assertEqual(links, list(self.PAGES))   # question, functions, simulator
+            current = re.findall(r'<a href="([^"]+)" aria-current="page"', rail)
+            self.assertEqual(current, [path])            # this page is highlighted
+            rails.add(rail.replace(' aria-current="page"', ""))
+        self.assertEqual(len(rails), 1)                   # otherwise identical
 
     def test_pages_load_and_link_to_each_other(self):
         for path, heading in self.PAGES.items():
@@ -594,7 +616,7 @@ class TestLiveServer(unittest.TestCase):
             return err.code, json.loads(err.read())
 
     def test_page_and_time_course_over_http(self):
-        with urllib.request.urlopen(self.base + "/", timeout=60) as response:
+        with urllib.request.urlopen(self.base + "/simulator", timeout=60) as response:
             self.assertEqual(response.status, 200)
             self.assertIn(b"/api/time-course", response.read())
         status, data = self.request("/api/time-course", {

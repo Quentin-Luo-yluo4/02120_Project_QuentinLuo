@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Question and Paper</title>
 <link rel="stylesheet" href="/static/pages.css">
+<link rel="stylesheet" href="/static/nav.css">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
 <script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
 <script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js"
@@ -12,10 +13,10 @@
 </head>
 <body>
 <nav class="topnav"><div class="inner">
-  <span class="brand">Gene expression noise</span>
-  <a href="/">Simulator</a>
-  <a href="/question" aria-current="page">Question &amp; paper</a>
+  <a class="brand" href="/">Gene Expression Simulator</a>
+  <a href="/" aria-current="page">Question &amp; paper</a>
   <a href="/methods">Functions &amp; Gillespie</a>
+  <a href="/simulator">Simulator</a>
 </div></nav>
 
 <main>
@@ -198,7 +199,7 @@ burst size; the simulation needs rates, so each is converted (time in seconds):<
 \(K_d = 800\), \(n = 2\), which Eq. 3 predicts gives a mean of 689 and a Fano factor of 5.78.</p>
 
 <p>Each case is a parameter file you can download and open with <b>Load from text file</b> on the
-<a href="/">simulator</a>:</p>
+<a href="/simulator">simulator</a>:</p>
 <div class="table-wrap"><table>
   <tr><th>File</th><th>What it shows</th></tr>
   <tr><td><a href="/parameter_files/paper_parameters.txt" download>paper_parameters.txt</a></td><td>the base case above (b = 20)</td></tr>
@@ -270,7 +271,7 @@ compared with the paper's formulas. A point counts as a <b>match</b> if the simu
     level runs high and speeds up when it runs low, which lowers the noise: at the same mean of 689
     proteins the Fano factor falls from 10.68 to 5.78.</li>
 </ol>
-<p>Try it yourself on the <a href="/">simulator</a>, or see how the simulation works on the
+<p>Try it yourself on the <a href="/simulator">simulator</a>, or see how the simulation works on the
 <a href="/methods">Functions &amp; Gillespie</a> page.</p>
 </main>
 

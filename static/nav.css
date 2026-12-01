@@ -1,0 +1,13 @@
+/* The top rail shared by all three pages. Colours come from each page's --tokens. */
+.topnav { position: sticky; top: 0; z-index: 10; flex: none; background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif; line-height: 1.4; }
+.topnav .inner { max-width: 880px; margin: 0 auto; padding: 0 16px; display: flex;
+  gap: 4px 20px; align-items: center; flex-wrap: wrap; min-height: 48px; }
+.topnav a { color: var(--muted); text-decoration: none; font-size: 15px; padding: 12px 0;
+  border-bottom: 2px solid transparent; }
+.topnav a:hover { color: var(--text); }
+.topnav a[aria-current="page"] { color: var(--text); border-bottom-color: var(--accent); }
+/* the headline on the left: always goes to the question & paper page */
+.topnav a.brand { color: var(--text); font-weight: 650; font-size: 16px; margin-right: auto;
+  border-bottom-color: transparent; }
