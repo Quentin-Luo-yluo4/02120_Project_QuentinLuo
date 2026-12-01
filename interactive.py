@@ -5,6 +5,8 @@ and the mRNA/protein rates; the program prints r(x) and the steady-state m and p
 Pressing Enter at a prompt that shows [default] accepts the default.
 """
 
+import math
+
 from gene_expression import (
     ACTIVATOR,
     R_BASAL,
@@ -26,6 +28,10 @@ def ask_float(prompt, default=None, check=None, input_fn=input):
             return default
         try:
             value = float(text)
+            # float() also accepts "nan" and "inf"; NaN passes every "< 0" check, so
+            # it would flow through and print nan for every result
+            if not math.isfinite(value):
+                raise ValueError("enter an ordinary (finite) number")
             if check is not None:
                 check(value)
             return value

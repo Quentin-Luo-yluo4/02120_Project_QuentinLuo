@@ -120,7 +120,9 @@ def moments(r, gamma_m, beta, gamma_p, times, m0=0, p0=0):
 
     interval = times[1] - times[0]
     fastest = 2 * max(gamma_m, gamma_p, 1e-12)     # variances decay at up to 2 * gamma
-    steps = max(1, math.ceil(interval * fastest * 20))
+    # (capped before ceil: an enormous decay rate makes the product infinite, and
+    # math.ceil(inf) raises OverflowError; matrix_power handles a huge integer quickly)
+    steps = max(1, math.ceil(min(interval * fastest * 20, 2.0 ** 60)))
     hM = M * (interval / steps)
     S = np.eye(6) + hM @ (np.eye(6) + hM @ (np.eye(6) / 2 + hM @ (np.eye(6) / 6 + hM / 24)))
     step = np.linalg.matrix_power(S, steps)

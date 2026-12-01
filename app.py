@@ -43,6 +43,7 @@ from fastapi.staticfiles import StaticFiles  # noqa: E402
 from pydantic import BaseModel as _PydanticModel, ConfigDict, Field  # noqa: E402
 
 from cascade import cascade_stats  # noqa: E402
+from fitting import fit_exponential  # noqa: E402
 from gene_expression import (  # noqa: E402
     ACTIVATOR,
     R_BASAL,
@@ -226,7 +227,10 @@ def _check_run_size(r, gamma_m, beta, t_max, m0=0, p0=0):
     else:
         m_high = m0 + r * t_max
     events = 2 * t_max * (r + beta * m_high) + m0 + p0
-    if events > MAX_EVENTS:
+    # "not <=" rather than ">": extreme inputs can make the estimate NaN (e.g. beta = 0
+    # times an infinite m_high), and NaN > MAX_EVENTS is False, which let a run that
+    # never finishes through
+    if not events <= MAX_EVENTS:
         raise ValueError(f"this run would simulate about {events:.2g} reactions (limit "
                          f"{MAX_EVENTS:.0e}); use a shorter t or smaller r or beta")
 
@@ -236,7 +240,9 @@ def _theory(r, gamma_m, beta, gamma_p):
     return {
         "mean_m": _num(r / gamma_m),
         "fano_m": 1.0,
-        "mean_p": _num(r * beta / (gamma_m * gamma_p)),
+        # (r / gamma_m) first: gamma_m * gamma_p can underflow to 0 (e.g. 1e-300 each),
+        # and with beta = 0 that made 0 / 0, a ZeroDivisionError (500)
+        "mean_p": _num(r / gamma_m * beta / gamma_p),
         "fano_p": _num(1 + beta / (gamma_m + gamma_p)),
     }
 
@@ -365,7 +371,9 @@ def _deterministic(r, gamma_m, beta, gamma_p, times, m0, p0, autorepression):
     interval = times[1] - times[0]
     # about 20 steps per decay time keeps RK4 accurate; cap the total work
     fastest = max(gamma_m, gamma_p, 1e-12)
-    per_interval = math.ceil(interval * fastest * 20)
+    # (min before ceil: with an enormous decay rate the product is infinite, and
+    # math.ceil(inf) raises OverflowError)
+    per_interval = math.ceil(min(interval * fastest * 20, MAX_ODE_STEPS))
     per_interval = max(1, min(per_interval, MAX_ODE_STEPS // (len(times) - 1)))
     h = interval / per_interval
     # RK4 is only stable while h * gamma < 2.78. When the cap above forces longer
@@ -419,10 +427,26 @@ def time_course(req: GillespieRequest):
         curve, sd_m, sd_p = "deterministic", None, None
     result = {"t": _nums(times), "m": _nums(ms), "p": _nums(ps),
               "det_m": _nums(det_m), "det_p": _nums(det_p),
-              "sd_m": sd_m, "sd_p": sd_p, "curve": curve}
+              "sd_m": sd_m, "sd_p": sd_p, "curve": curve,
+              "fit": _protein_fit(times, ps, req)}
     if req.autorepression is None and req.gamma_m > 0 and req.gamma_p > 0:
         result["theory"] = _theory(req.r, req.gamma_m, req.beta, req.gamma_p)
     return result
+
+
+def _protein_fit(times, ps, req):
+    """Exponential fit p_inf + (p_start - p_inf) e^(-k t) through the simulated protein
+    curve (fitting.py), with the paper's steady level to compare p_inf against
+    (Eq. 1, or Eq. 3 with feedback; None where the formulas don't apply)."""
+    if len(times) < 3:
+        return None
+    fit = fit_exponential(times, ps)
+    paper = predict(req.r, req.gamma_m, req.beta, req.gamma_p,
+                    _autorepression_tuple(req.autorepression))
+    return {"p_inf": _num(fit["p_inf"]), "p_start": _num(fit["p_start"]), "k": _num(fit["k"]),
+            "half_time": _num(fit["half_time"]), "r_squared": _num(fit["r_squared"]),
+            "settled": fit["settled"], "curve": _nums(fit["curve"]),
+            "paper_p_inf": None if paper is None else _num(paper[0])}
 
 
 @app.post("/api/parse-parameters")
@@ -449,18 +473,23 @@ def _noise_check(r, gamma_m, beta, gamma_p, autorep, seed):
     if theory is None:
         raise ValueError("the paper's formulas need r, beta, gamma_m and gamma_p all > 0")
 
-    # events per protein lifetime ~ 2 * r * (1 + b) / gamma_p (every molecule made
-    # is also destroyed); pick the longest run that fits the budget
+    # Burn-in and run length are counted in lifetimes of the SLOWER molecule. Usually
+    # that is the protein, but if the mRNA lives longer, 10 protein lifetimes is not
+    # enough for the mRNA to settle and the start-up got counted as steady state
+    # (gamma_m = 0.01, gamma_p = 0.5 measured Fano 4.60 vs the exact 2.96).
+    slow = min(gamma_m, gamma_p)
+    # events per lifetime ~ 2 * r * (1 + b) / slow (every molecule made is also
+    # destroyed); pick the longest run that fits the budget
     b = beta / gamma_m
-    events_per_lifetime = 2 * r * (1 + b) / gamma_p
+    events_per_lifetime = 2 * r * (1 + b) / slow
     lifetimes = min(NOISE_MAX_LIFETIMES,
                     NOISE_EVENT_BUDGET / (NOISE_RUNS * max(events_per_lifetime, 1e-12)))
-    if lifetimes < NOISE_MIN_LIFETIMES:
+    if not lifetimes >= NOISE_MIN_LIFETIMES:
         raise ValueError("measuring the noise would take too many reactions (too many "
-                         "molecules made per protein lifetime); try smaller r or beta, "
-                         "or a larger gamma_p")
-    t_burn = NOISE_BURN_LIFETIMES / gamma_p
-    t_max = t_burn + lifetimes / gamma_p
+                         "molecules made per molecule lifetime); try smaller r or beta, "
+                         "or larger decay rates")
+    t_burn = NOISE_BURN_LIFETIMES / slow
+    t_max = t_burn + lifetimes / slow
 
     means, fanos = [], []
     for k in range(NOISE_RUNS):
@@ -478,7 +507,7 @@ def _noise_check(r, gamma_m, beta, gamma_p, autorep, seed):
     return {"mean": summary(means, theory[0]),
             "fano": summary(fanos, theory[1]),
             "formula": "Eq. 1" if autorep is None else "Eq. 3",
-            "runs": NOISE_RUNS, "lifetimes_per_run": _num(lifetimes)}
+            "runs": NOISE_RUNS, "lifetimes_per_run": _num(lifetimes * gamma_p / slow)}  # in protein lifetimes, as the page says
 
 
 @app.post("/api/gillespie-stats")
@@ -512,7 +541,7 @@ def cascade(req: CascadeRequest):
     # all genes
     genes = len(req.b)
     events = 2 * req.t_max * genes * max(req.k_r1, req.k_r_max) * (1 + max(req.b))
-    if events * genes > MAX_EVENTS:
+    if not events * genes <= MAX_EVENTS:   # also refuses NaN, as in _check_run_size
         raise ValueError(f"this cascade would simulate about {events:.2g} reactions; "
                          "use a shorter t_max, fewer genes or smaller rates")
     means, fanos = cascade_stats(req.k_r1, req.k_r_max, req.k_d, req.b,

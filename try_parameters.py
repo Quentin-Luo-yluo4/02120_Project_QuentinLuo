@@ -68,7 +68,8 @@ def main():
     ap.add_argument("--induction", action="store_true")
     ap.add_argument("--runs", type=int, default=8)
     ap.add_argument("--length", type=float, default=None,
-                    help="simulated seconds per run (default: 2000 protein half-lives)")
+                    help="simulated seconds per run (default: 2000 half-lives of the "
+                         "slower of mRNA and protein)")
     ap.add_argument("--seed", type=int, default=1)
     a = ap.parse_args()
     if (a.Kd is None) != (a.n is None):
@@ -96,13 +97,16 @@ def main():
     print(f"\nPaper's prediction ({eq}): mean protein {mean_t:.1f}, Fano factor {fano_t:.2f}")
 
     # warn if the run would be very slow (about one event per protein made or destroyed)
-    length = a.length or 2000 * a.protein_half_life
+    # count in half-lives of the slower molecule (usually the protein; but if the mRNA
+    # lives longer, protein half-lives are too short for it to settle)
+    slow_half_life = max(a.mrna_half_life, a.protein_half_life)
+    length = a.length or 2000 * slow_half_life
     events = a.runs * length * (2 * mean_t * gamma_p + 2 * a.kR)
     if events > 3e9:
         print(f"  (about {events:.1e} reactions to simulate: this may take minutes; lower --length or --runs)")
 
     # 3. simulate: several independent long runs, then average
-    burn = 10 * a.protein_half_life  # the paper: steady state after 10 protein half-lives
+    burn = 10 * slow_half_life  # the paper: steady state after 10 (protein) half-lives
     means, fanos = [], []
     for k in range(a.runs):
         s = steady_state_stats(a.kR, gamma_m, beta, gamma_p, t_max=burn + length, t_burn=burn,

@@ -70,14 +70,25 @@ def _simulate(r, feedback, K, n, r_basal, gamma_m, beta, gamma_p,
     while True:
         if feedback:
             # same as K^n / (K^n + p^n), but K^n and p^n alone overflow for large n
-            # (inf / inf = NaN); (p / K)^n only overflows to inf, giving rate r_basal
-            a1 = r_basal + (r - r_basal) / (1.0 + (p / K) ** n)
+            # (inf / inf = NaN). (p / K)^n can still be too big for a float: numba then
+            # gives inf, but plain Python (no numba) raises OverflowError, so skip the
+            # power when it would exceed ~e^700; the rate is then r_basal either way
+            ratio = p / K
+            if ratio > 1.0 and n * math.log(ratio) > 700.0:
+                a1 = r_basal
+            else:
+                a1 = r_basal + (r - r_basal) / (1.0 + ratio ** n)
         else:
             a1 = r
         a2 = gamma_m * m
         a3 = beta * m
         a4 = gamma_p * p
         a_total = a1 + a2 + a3 + a4
+        if not a_total < math.inf:
+            # rates so large that their sum overflows: the waiting time would be 0, time
+            # would stop advancing and the loop would never end
+            raise ValueError("reaction rates are too large to simulate (they overflow); "
+                             "use smaller rates")
 
         # time of next reaction: exponential with rate a_total
         if a_total > 0:

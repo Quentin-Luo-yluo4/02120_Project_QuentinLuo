@@ -25,6 +25,7 @@ import urllib.request
 import numpy as np
 from fastapi.testclient import TestClient
 
+import app as app_module
 from app import MAX_TRAJECTORY_POINTS, app
 from cascade import cascade_stats
 from gene_expression import (
@@ -245,9 +246,22 @@ class TestNoiseCheck(unittest.TestCase):
         self.assertTrue(data["fano"]["match"], data)
 
     def test_same_seed_same_answer(self):
+        # empty the server's memory of answers before each call, so the simulation
+        # really runs twice (otherwise the second answer is just the remembered first)
+        app_module._noise_check.cache_clear()
         a = post_ok(self, "/api/noise-check", dict(self.PAPER, seed=5))
+        app_module._noise_check.cache_clear()
         b = post_ok(self, "/api/noise-check", dict(self.PAPER, seed=5))
         self.assertEqual(a, b)
+        c = post_ok(self, "/api/noise-check", dict(self.PAPER, seed=6))
+        self.assertNotEqual(a["fano"]["simulated"], c["fano"]["simulated"])
+
+    def test_answers_are_remembered(self):
+        app_module._noise_check.cache_clear()
+        post_ok(self, "/api/noise-check", dict(self.PAPER, seed=7))
+        post_ok(self, "/api/noise-check", dict(self.PAPER, seed=7))
+        info = app_module._noise_check.cache_info()
+        self.assertEqual((info.misses, info.hits), (1, 1))
 
     def test_formulas_not_applicable(self):
         for change in ({"gamma_p": 0}, {"r": 0}, {"beta": 0}):
@@ -568,6 +582,132 @@ class TestPages(unittest.TestCase):
                 self.assertNotIn("FastAPI", response.text)
 
 
+class TestExponentialFit(unittest.TestCase):
+    """/api/time-course includes an exponential fit through the simulated protein."""
+
+    BODY = {"r": 1.0, "gamma_m": 0.5, "beta": 10.0, "gamma_p": 0.05,
+            "t_max": 300.0, "seed": 3, "n_points": 201}
+
+    def test_fit_matches_fitting_module(self):
+        from fitting import fit_exponential
+        data = post_ok(self, "/api/time-course", self.BODY)
+        fit = data["fit"]
+        direct = fit_exponential(data["t"], data["p"])
+        for key in ("p_inf", "p_start", "k", "half_time", "r_squared", "settled"):
+            self.assertEqual(fit[key], direct[key], key)
+        np.testing.assert_allclose(fit["curve"], direct["curve"])
+        self.assertEqual(len(fit["curve"]), 201)
+        self.assertEqual(fit["paper_p_inf"], 400.0)          # Eq. 1
+
+    def test_feedback_compares_with_eq3(self):
+        body = dict(self.BODY, autorepression={"K": 200.0, "n": 2.0, "r_basal": 0.0})
+        fit = post_ok(self, "/api/time-course", body)["fit"]
+        self.assertAlmostEqual(fit["paper_p_inf"], 200.0, delta=1)   # Eq. 3 steady state
+
+    def test_no_fit_with_two_points_and_no_paper_value_without_decay(self):
+        self.assertIsNone(post_ok(self, "/api/time-course", dict(self.BODY, n_points=2))["fit"])
+        fit = post_ok(self, "/api/time-course", dict(self.BODY, gamma_p=0))["fit"]
+        self.assertIsNone(fit["paper_p_inf"])
+
+    def test_simulator_has_fit_checkbox(self):
+        page = client.get("/simulator").text
+        self.assertIn('id="fitbox"', page)
+        self.assertIn("Show exponential fit", page)
+
+
+class TestBugFixes3(unittest.TestCase):
+    """Bugs found 2026-12-01 by reading all the code and sending extreme inputs."""
+
+    def test_nan_run_size_estimate_is_refused_not_run_forever(self):
+        # beta = 0 times an infinite mRNA estimate is NaN, which slipped past the guard
+        body = {"r": 1.7e308, "gamma_m": 1e-12, "beta": 0, "gamma_p": 50,
+                "t_max": 1.7e308, "seed": 1}
+        start = time.perf_counter()
+        response = client.post("/api/time-course", json=body)
+        self.assertEqual(response.status_code, 400)
+        self.assertLess(time.perf_counter() - start, 1)
+
+    def test_overflowing_rates_are_refused_not_run_forever(self):
+        # gamma_m = beta = 1.7e308: once an mRNA exists the rates add up to infinity,
+        # the waiting time became 0 and time stopped advancing
+        body = {"r": 0.01, "gamma_m": 1.7e308, "beta": 1.7e308, "gamma_p": 1e-300,
+                "t_max": 1e6, "seed": 1}
+        start = time.perf_counter()
+        response = client.post("/api/gillespie", json=body)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("overflow", response.json()["error"])
+        self.assertLess(time.perf_counter() - start, 2)
+
+    def test_tiny_decay_rates_do_not_crash_the_theory(self):
+        body = {"r": 0.5, "gamma_m": 1e-300, "beta": 0, "gamma_p": 1e-300, "seed": 1,
+                "t_max": 1, "t_burn": 0.5}
+        data = post_ok(self, "/api/gillespie-stats", body)
+        self.assertEqual(data["theory"]["mean_p"], 0.0)
+
+    def test_enormous_decay_rate_does_not_crash(self):
+        # the number of integration steps overflowed to infinity (500 error)
+        body = {"r": 0, "gamma_m": 1.7e308, "beta": 1e-12, "gamma_p": 1e-12,
+                "t_max": 1, "n_points": 3, "seed": 1}
+        self.assertEqual(client.post("/api/time-course", json=body).status_code, 200)
+        body["autorepression"] = {"K": 1, "n": 2, "r_basal": 0}
+        body["r"] = 1
+        self.assertEqual(client.post("/api/time-course", json=body).status_code, 200)
+
+    def test_noise_check_with_slow_mrna_matches_exact_theory(self):
+        # mRNA living 50x longer than protein: Eq. 1 is exact, but the burn-in only
+        # lasted 10 protein lifetimes and the start-up inflated the Fano factor
+        # (4.60 measured vs 2.96 exact)
+        app_module._noise_check.cache_clear()
+        data = post_ok(self, "/api/noise-check",
+                       {"r": 1, "gamma_m": 0.01, "beta": 1, "gamma_p": 0.5, "seed": 0})
+        self.assertTrue(data["fano"]["match"], data)
+        self.assertTrue(data["mean"]["match"], data)
+
+    def test_cascade_size_limit(self):
+        body = {"k_r1": 1e3, "k_r_max": 1e3, "k_d": 50, "b": [20] * 6,
+                "mrna_half_life": 120, "protein_half_life": 3600, "t_max": 1e9, "t_burn": 0}
+        start = time.perf_counter()
+        response = client.post("/api/cascade", json=body)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("reactions", response.json()["error"])
+        self.assertLess(time.perf_counter() - start, 1)
+
+    def test_plain_python_simulation_handles_steep_feedback(self):
+        # without numba, (p/K)^n raised OverflowError when p started far above K
+        import gillespie as g
+        simulate = getattr(g._simulate, "py_func", g._simulate)   # the uncompiled code
+        grid = np.linspace(0.0, 5.0, 3)
+        ms, ps, _ = simulate(1.0, True, 200.0, 500.0, 0.0, 0.5, 10.0, 0.05,
+                             0, 1000, 0.0, grid, 1)
+        self.assertEqual(ps[0], 1000)
+        self.assertTrue((ps >= 0).all())
+
+    def test_parameter_file_with_byte_order_mark(self):
+        import tempfile
+        from parameter_file import parse_parameters, read_parameter_file
+        self.assertEqual(parse_parameters("\ufeffr = 1\nbeta = 2"), {"r": 1.0, "beta": 2.0})
+        with tempfile.NamedTemporaryFile("wb", suffix=".txt", delete=False) as f:
+            f.write("r = 3\n".encode("utf-8-sig"))   # what Notepad writes
+        try:
+            self.assertEqual(read_parameter_file(f.name), {"r": 3.0})
+        finally:
+            os.remove(f.name)
+
+    def test_interactive_rejects_nan_and_infinity(self):
+        import io
+        from contextlib import redirect_stdout
+        from interactive import ask_float
+        answers = iter(["nan", "inf", "-inf", "2.5"])
+        with redirect_stdout(io.StringIO()) as out:
+            value = ask_float("K", input_fn=lambda prompt="": next(answers))
+        self.assertEqual(value, 2.5)
+        self.assertEqual(out.getvalue().count("finite"), 3)
+
+    def test_reset_restores_slider_ranges(self):
+        page = client.get("/simulator").text
+        self.assertIn("inp.slider.min = inp.lo", page)
+
+
 def _free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -583,14 +723,20 @@ class TestLiveServer(unittest.TestCase):
         cls.base = os.environ.get("APP_URL", "").rstrip("/")
         if cls.base:
             return
+        import importlib.util
+        if importlib.util.find_spec("uvicorn") is None:
+            raise RuntimeError("uvicorn is not installed, so the local server can't start: "
+                               "pip install uvicorn (see README), or set APP_URL")
         port = _free_port()
         cls.base = f"http://127.0.0.1:{port}"
         cls.server = subprocess.Popen(
             [sys.executable, "-m", "uvicorn", "app:app", "--port", str(port)],
             cwd=os.path.dirname(os.path.abspath(__file__)),
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         deadline = time.time() + 30
         while time.time() < deadline:
+            if cls.server.poll() is not None:   # the server exited: show why, now
+                raise RuntimeError("uvicorn exited while starting:\n" + cls.server.stderr.read()[-2000:])
             try:
                 urllib.request.urlopen(cls.base + "/api/health", timeout=1)
                 return
@@ -604,6 +750,7 @@ class TestLiveServer(unittest.TestCase):
         if cls.server is not None:
             cls.server.terminate()
             cls.server.wait(timeout=10)
+            cls.server.stderr.close()
 
     def request(self, path, body=None):
         data = None if body is None else json.dumps(body).encode()

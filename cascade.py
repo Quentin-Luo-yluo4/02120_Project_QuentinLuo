@@ -51,6 +51,9 @@ def _simulate_cascade(k_r1, k_r_max, k_d, k_p, gamma_m, gamma_p, m0, p0, t_max, 
             a[4 * i + 3] = gamma_p * p[i]
             a_total += tx + a[4 * i + 1] + a[4 * i + 2] + a[4 * i + 3]
 
+        if not a_total < math.inf:   # overflow: time would stop advancing (see gillespie.py)
+            raise ValueError("reaction rates are too large to simulate (they overflow); "
+                             "use smaller rates")
         t_next = t - math.log(1.0 - random.random()) / a_total
         if t_next > t_max:
             t_next = t_max

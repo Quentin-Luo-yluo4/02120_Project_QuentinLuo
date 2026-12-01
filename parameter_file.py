@@ -47,6 +47,10 @@ def parse_parameters(text):
 
     Raises ValueError naming the line number for anything it can't read.
     """
+    # Windows Notepad often saves UTF-8 files with an invisible byte order mark
+    # (U+FEFF) in front; without this line it was read as part of the first name
+    # ("unknown parameter '\ufeffr'")
+    text = text.lstrip("\ufeff")
     values = {}
     for number, line in enumerate(text.splitlines(), start=1):
         line = line.split("#", 1)[0].strip()
@@ -88,7 +92,7 @@ def uses_feedback(values):
 
 
 def read_parameter_file(path):
-    with open(path, encoding="utf-8") as f:
+    with open(path, encoding="utf-8-sig") as f:   # -sig: also accepts a byte order mark
         return parse_parameters(f.read())
 
 

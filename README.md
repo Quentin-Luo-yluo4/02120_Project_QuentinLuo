@@ -46,6 +46,7 @@ the graph redraws immediately. There is no Submit button.
 | Paper's numbers (under the graph) | steady-state mean and Fano factor from the paper's Eq. 1, or Eq. 3 with feedback |
 | Measured noise (under the graph) | 8 long simulations give the protein mean and Fano factor with a standard error, marked **✓ match** if within 3 standard errors of the paper |
 | Keep this run | freezes the current curve so the next run is drawn on the same axes (up to 4) |
+| **Show exponential fit** (checkbox) | dotted least-squares fit of p(t) = p∞ + (p₀ − p∞)·e^(−kt) through the current run and every kept run, with the fitted level p∞ (next to the paper's value) and rate k (next to γₚ) |
 | Load from text file | fills in all parameters from a `.txt` file (format below) |
 
 ### Reproducing the paper's conclusions on the website
@@ -170,7 +171,7 @@ pip install scipy matplotlib                    # for replicate_*.py and try_par
 | Task | Command |
 |---|---|
 | Run the website locally | `uvicorn app:app --reload`, then open http://127.0.0.1:8000 (simulator at `/simulator`) |
-| Run all tests (109 tests, a few seconds) | `python3 -m unittest` |
+| Run all tests (131 tests, about 10 seconds) | `python3 -m unittest` |
 | Test the deployed website | `APP_URL=https://02120-project-quentinluo.vercel.app python3 -m unittest -v test_app.TestLiveServer` |
 | Replicate Figs. 1, 3, 4, 5 (a few minutes) | `python3 replicate_figures.py` |
 | Replicate Fig. 2 (about a minute) | `python3 replicate_fig2.py` |
@@ -186,6 +187,7 @@ pip install scipy matplotlib                    # for replicate_*.py and try_par
 | `cascade.py` | Gillespie simulation of a gene cascade (Fig. 5) |
 | `noise_theory.py` | the paper's predictions: Eq. 1, Eq. 3 and the time-dependent moment equations |
 | `parameter_file.py` | reads `name = value` parameter files |
+| `fitting.py` | exponential fit through a simulated curve (numpy only) |
 | `app.py` | the web server (FastAPI) |
 | `static/index.html` | the simulator page |
 | `static/question.html`, `static/methods.html`, `static/pages.css` | the question & paper page (home page) and the functions & Gillespie page |
