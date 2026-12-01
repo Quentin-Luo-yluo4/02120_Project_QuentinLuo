@@ -44,18 +44,32 @@ def _check_hill_inputs(x, K, n):
 
 # ---------- Level 1: transcription factor regulation ----------
 
+def _one_over_one_plus_power(ratio, n):
+    """1 / (1 + ratio^n) for ratio >= 0 (a number or an array).
+
+    The Hill functions are written this way rather than as K^n / (K^n + x^n): for
+    a steep curve (large n) K^n and x^n overflow on their own (a Python float raises
+    OverflowError, numpy gives inf / inf = NaN), and for a tiny K they underflow
+    to 0 / 0. ratio^n can only overflow to inf, which gives the right limit, 0."""
+    with np.errstate(over="ignore", divide="ignore"):
+        result = 1.0 / (1.0 + np.power(np.asarray(ratio, dtype=float), n))
+    return float(result) if np.ndim(result) == 0 else result
+
+
 def hill_repressor(x, K, n):
-    """Fraction of maximal activity left when a repressor is at concentration x."""
+    """Fraction of maximal activity left when a repressor is at concentration x:
+    K^n / (K^n + x^n) = 1 / (1 + (x/K)^n)."""
     _check_hill_inputs(x, K, n)
-    Kn = K ** n
-    return Kn / (Kn + x ** n)
+    with np.errstate(over="ignore"):
+        return _one_over_one_plus_power(np.asarray(x, dtype=float) / K, n)
 
 
 def hill_activator(x, K, n):
-    """Fraction of maximal activity reached when an activator is at concentration x."""
+    """Fraction of maximal activity reached when an activator is at concentration x:
+    x^n / (K^n + x^n) = 1 / (1 + (K/x)^n), which is 0 at x = 0."""
     _check_hill_inputs(x, K, n)
-    xn = x ** n
-    return xn / (K ** n + xn)
+    with np.errstate(over="ignore", divide="ignore"):
+        return _one_over_one_plus_power(K / np.asarray(x, dtype=float), n)
 
 
 def hill(x, K, n, kind):

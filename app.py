@@ -47,7 +47,7 @@ from gene_expression import (  # noqa: E402
     protein_steady_state,
     transcription_rate,
 )
-from gillespie import gillespie, steady_state_stats  # noqa: E402
+from gillespie import MAX_SEED, gillespie, steady_state_stats  # noqa: E402
 from noise_theory import feedback_rate, moments, predict  # noqa: E402
 from parameter_file import parse_parameters, uses_feedback  # noqa: E402
 
@@ -145,7 +145,7 @@ class GillespieRequest(BaseModel):
     t_max: float
     m0: int = Field(0, ge=0, le=MAX_START_MOLECULES)
     p0: int = Field(0, ge=0, le=MAX_START_MOLECULES)
-    seed: Optional[int] = None
+    seed: Optional[int] = Field(None, ge=0, le=MAX_SEED)
     autorepression: Optional[Autorepression] = None
     n_points: int = Field(1001, ge=2, le=MAX_TRAJECTORY_POINTS)
 
@@ -159,7 +159,7 @@ class GillespieStatsRequest(BaseModel):
     t_burn: float = 0.0
     m0: int = Field(0, ge=0, le=MAX_START_MOLECULES)
     p0: int = Field(0, ge=0, le=MAX_START_MOLECULES)
-    seed: Optional[int] = None
+    seed: Optional[int] = Field(None, ge=0, le=MAX_SEED)
     autorepression: Optional[Autorepression] = None
 
 
@@ -172,7 +172,7 @@ class CascadeRequest(BaseModel):
     protein_half_life: float
     t_max: float
     t_burn: float
-    seed: int = 0
+    seed: int = Field(0, ge=0, le=MAX_SEED)
 
 
 class NoiseCheckRequest(BaseModel):
@@ -181,7 +181,7 @@ class NoiseCheckRequest(BaseModel):
     beta: float
     gamma_p: float
     autorepression: Optional[Autorepression] = None
-    seed: int = 0
+    seed: int = Field(0, ge=0, le=MAX_SEED - NOISE_RUNS + 1)  # runs use seed, seed + 1, ...
 
 
 class ParameterFileRequest(BaseModel):
@@ -304,19 +304,31 @@ def _deterministic(r, gamma_m, beta, gamma_p, times, m0, p0, autorepression):
 
     interval = times[1] - times[0]
     # about 20 steps per decay time keeps RK4 accurate; cap the total work
-    per_interval = math.ceil(interval * max(gamma_m, gamma_p, 1e-12) * 20)
+    fastest = max(gamma_m, gamma_p, 1e-12)
+    per_interval = math.ceil(interval * fastest * 20)
     per_interval = max(1, min(per_interval, MAX_ODE_STEPS // (len(times) - 1)))
     h = interval / per_interval
+    # RK4 is only stable while h * gamma < 2.78. When the cap above forces longer
+    # steps (fast decay over a long t, typed into the boxes), RK4 oscillates and
+    # went negative; use backward Euler instead, which is stable for any step and
+    # still settles on the exact steady state. Such fast transients last less than
+    # one plotted point, so its lower accuracy there doesn't show.
+    stable_rk4 = h * fastest <= 2
     m, p = float(m0), float(p0)
     ms, ps = [m], [p]
     for _ in range(len(times) - 1):
         for _ in range(per_interval):
-            k1 = deriv(m, p)
-            k2 = deriv(m + h / 2 * k1[0], p + h / 2 * k1[1])
-            k3 = deriv(m + h / 2 * k2[0], p + h / 2 * k2[1])
-            k4 = deriv(m + h * k3[0], p + h * k3[1])
-            m += h / 6 * (k1[0] + 2 * k2[0] + 2 * k3[0] + k4[0])
-            p += h / 6 * (k1[1] + 2 * k2[1] + 2 * k3[1] + k4[1])
+            if stable_rk4:
+                k1 = deriv(m, p)
+                k2 = deriv(m + h / 2 * k1[0], p + h / 2 * k1[1])
+                k3 = deriv(m + h / 2 * k2[0], p + h / 2 * k2[1])
+                k4 = deriv(m + h * k3[0], p + h * k3[1])
+                m += h / 6 * (k1[0] + 2 * k2[0] + 2 * k3[0] + k4[0])
+                p += h / 6 * (k1[1] + 2 * k2[1] + 2 * k3[1] + k4[1])
+            else:
+                # m_new = m + h (r(p) - gamma_m m_new), p_new = p + h (beta m_new - gamma_p p_new)
+                m = (m + h * rate(p)) / (1 + h * gamma_m)
+                p = (p + h * beta * m) / (1 + h * gamma_p)
         ms.append(m)
         ps.append(p)
     return ms, ps
@@ -384,8 +396,9 @@ def _noise_check(r, gamma_m, beta, gamma_p, autorep, seed):
     lifetimes = min(NOISE_MAX_LIFETIMES,
                     NOISE_EVENT_BUDGET / (NOISE_RUNS * max(events_per_lifetime, 1e-12)))
     if lifetimes < NOISE_MIN_LIFETIMES:
-        raise ValueError("these rates are too fast to measure the noise quickly; "
-                         "try smaller r or beta")
+        raise ValueError("measuring the noise would take too many reactions (too many "
+                         "molecules made per protein lifetime); try smaller r or beta, "
+                         "or a larger gamma_p")
     t_burn = NOISE_BURN_LIFETIMES / gamma_p
     t_max = t_burn + lifetimes / gamma_p
 
@@ -415,7 +428,8 @@ def gillespie_stats(req: GillespieStatsRequest):
                                t_burn=req.t_burn, m0=req.m0, p0=req.p0, seed=req.seed,
                                autorepression=_autorepression_tuple(req.autorepression))
     result = {"simulated": {k: _num(v) for k, v in stats.items()}}
-    if req.autorepression is None:  # the analytic formulas only hold for constant r
+    # the analytic formulas only hold for constant r, and divide by gamma_m and gamma_p
+    if req.autorepression is None and req.gamma_m > 0 and req.gamma_p > 0:
         result["theory"] = _theory(req.r, req.gamma_m, req.beta, req.gamma_p)
     return result
 

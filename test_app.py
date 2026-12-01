@@ -36,7 +36,7 @@ from gene_expression import (
     transcription_rate,
 )
 from gillespie import gillespie, steady_state_stats
-from noise_theory import moments
+from noise_theory import moments, predict
 
 client = TestClient(app)
 
@@ -258,7 +258,7 @@ class TestNoiseCheck(unittest.TestCase):
     def test_too_fast_to_measure(self):
         response = client.post("/api/noise-check", json={"r": 1e6, "gamma_m": 1, "beta": 1e3, "gamma_p": 1})
         self.assertEqual(response.status_code, 400)
-        self.assertIn("too fast", response.json()["error"])
+        self.assertIn("too many reactions", response.json()["error"])
 
     def test_page_has_compare_and_noise_check(self):
         page = client.get("/").text
@@ -452,6 +452,53 @@ class TestBugFixes(unittest.TestCase):
         self.assertGreater(max(data["p"]), 150)  # used to stay at 0 (NaN rate)
         noise = post_ok(self, "/api/noise-check", body)
         self.assertAlmostEqual(noise["mean"]["simulated"], 200, delta=5)
+
+
+class TestBugFixes2(unittest.TestCase):
+    """More inputs that crashed with a 500 or gave wrong curves (found 2026-11-30)."""
+
+    BODY = TestBugFixes.BODY
+    CELL = {"gamma_m": 1, "beta": 1, "gamma_p": 1}
+
+    def test_steep_or_tiny_K_hill_functions(self):
+        # K^500 and 1e-200^2 used to overflow / underflow: 500 errors or NaN
+        steep = {"x": 300, "K": 200, "n": 500, "kind": REPRESSOR}
+        data = post_ok(self, "/api/steady-state", dict(self.CELL, factors=[steep]))
+        self.assertAlmostEqual(data["r"], 0.001)          # fully repressed: r_basal
+        tiny = {"x": 0, "K": 1e-200, "n": 2, "kind": ACTIVATOR}
+        data = post_ok(self, "/api/steady-state", dict(self.CELL, factors=[tiny]))
+        self.assertAlmostEqual(data["r"], 0.001)          # activator absent: r_basal
+        curve = post_ok(self, "/api/rate-curve", {"factors": [dict(steep, x=0)], "x_max": 1000})
+        self.assertNotIn(None, curve["r"])
+        curve = post_ok(self, "/api/rate-curve",
+                        {"factors": [dict(tiny, kind=REPRESSOR)], "x_max": 1000})
+        self.assertEqual(curve["r"][0], 1.0)              # x = 0: no repression
+        self.assertNotIn(None, curve["r"])
+
+    def test_seed_out_of_range_is_rejected(self):
+        for path, body in (("/api/time-course", self.BODY), ("/api/noise-check", self.BODY)):
+            for seed in (-5, 10 ** 30):
+                with self.subTest(path=path, seed=seed):
+                    response = client.post(path, json=dict(body, seed=seed))
+                    self.assertEqual(response.status_code, 422)
+        with self.assertRaises(ValueError):
+            gillespie(1, 0.5, 10, 0.05, 10, seed=-1)
+
+    def test_stats_without_mrna_decay(self):
+        # the analytic formulas divide by gamma_m, which used to crash with a 500
+        data = post_ok(self, "/api/gillespie-stats", dict(self.BODY, gamma_m=0, t_max=100))
+        self.assertNotIn("theory", data)
+
+    def test_feedback_curve_with_fast_decay_stays_right(self):
+        # RK4 steps were too long for gamma_m = 10 over t = 20000 and det_m went negative
+        feedback = {"K": 200, "n": 2, "r_basal": 0}
+        body = dict(self.BODY, gamma_m=10, t_max=20000, autorepression=feedback)
+        data = post_ok(self, "/api/time-course", body)
+        self.assertGreaterEqual(min(data["det_m"]), 0)
+        r, gamma_m, beta, gamma_p = body["r"], body["gamma_m"], body["beta"], body["gamma_p"]
+        p_star, _ = predict(r, gamma_m, beta, gamma_p, (200, 2, 0))
+        self.assertAlmostEqual(data["det_p"][-1], p_star, delta=0.01 * p_star)
+        self.assertAlmostEqual(data["det_m"][-1], p_star * gamma_p / beta, delta=0.001)
 
 
 def _free_port():

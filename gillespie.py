@@ -37,6 +37,17 @@ def _check_positive(name, value):
         raise ValueError(f"{name} must be positive, got {value}")
 
 
+MAX_SEED = 2 ** 32 - 1  # numba's random.seed keeps only the low 32 bits
+
+
+def check_seed(seed):
+    """A seed must be None (random) or an integer in [0, MAX_SEED]. A negative seed
+    used to mean "unseeded" without saying so, and a larger one either crashed
+    numba or silently gave the same run as a smaller seed."""
+    if seed is not None and not 0 <= seed <= MAX_SEED:
+        raise ValueError(f"seed must be between 0 and {MAX_SEED}, got {seed}")
+
+
 @njit(cache=True, nogil=True)
 def _simulate(r, feedback, K, n, r_basal, gamma_m, beta, gamma_p,
               m0, p0, t_burn, grid, seed):
@@ -117,6 +128,7 @@ def _run(r, gamma_m, beta, gamma_p, grid, m0, p0, seed, autorepression, t_burn):
                         ("gamma_p", gamma_p), ("m0", m0), ("p0", p0)):
         _check_nonnegative(name, value)
     _check_positive("t_max", grid[-1])
+    check_seed(seed)
     if not 0 <= t_burn < grid[-1]:
         raise ValueError(f"t_burn must be in [0, t_max), got {t_burn}")
 
@@ -144,7 +156,7 @@ def gillespie(r, gamma_m, beta, gamma_p, t_max, m0=0, p0=0, seed=None,
     r: transcription rate. With autorepression = (K, n, r_basal), the protein
        represses its own gene: r(p) = r_basal + (r - r_basal) * K^n / (K^n + p^n),
        the Level 1 repressor formula with r as r_max.
-    seed: set for reproducible runs.
+    seed: set (0 to MAX_SEED) for reproducible runs; None gives a random run.
 
     Returns (times, ms, ps) as numpy arrays of length n_points.
     """

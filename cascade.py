@@ -16,6 +16,8 @@ import random
 
 import numpy as np
 
+from gillespie import check_seed
+
 try:
     from numba import njit
 except ImportError:  # plain Python fallback
@@ -88,6 +90,7 @@ def cascade_stats(k_r1, k_r_max, k_d, b, mrna_half_life, protein_half_life,
     Half-lives are in seconds. Starts near the deterministic steady state.
     Returns (means, fanos) as numpy arrays, one entry per gene.
     """
+    check_seed(seed)
     gamma_m = math.log(2) / mrna_half_life
     gamma_p = math.log(2) / protein_half_life
     b = np.asarray(b, dtype=float)

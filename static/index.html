@@ -325,6 +325,8 @@ async function checkNoise() {
     noiseCache.set(key, data);
   }
   if (current && noiseKey(current.body) === key) current.noise = data;
+  // a run kept before its noise check finished is a copy of current, so fill it in too
+  for (const k of kept) if (!k.noise && noiseKey(k.body) === key) k.noise = data;
   const mark = x => x.match ? `<span class="ok">✓ match</span>` : `<span class="miss">✗ outside 3 SE</span>`;
   const line = (label, x) => `<span>${label}: simulated <b>${fmt(x.simulated)} ± ${fmt(x.se)}</b>,
     paper ${fmt(x.paper)} ${mark(x)}</span>`;
