@@ -5,7 +5,7 @@ import unittest
 
 import numpy as np
 
-from fitting import fit_exponential
+from fitting import fit_exponential, fit_runs
 from gillespie import gillespie
 
 
@@ -82,6 +82,35 @@ class TestFitExponential(unittest.TestCase):
         fit = fit_exponential(t, 400 + (20 - 400) * np.exp(-0.05 * (t - 50)))
         self.assertAlmostEqual(fit["p_start"], 20, places=4)
 
+    def test_one_curve_through_several_runs(self):
+        # three exact curves with the same p_inf and k but different starts and lengths
+        runs = []
+        for start, length in [(0, 300), (100, 200), (600, 400)]:
+            t = np.linspace(0, length, 201)
+            runs.append((t, 400 + (start - 400) * np.exp(-0.05 * t)))
+        fit = fit_runs(runs)
+        self.assertAlmostEqual(fit["p_inf"], 400, delta=1e-6)
+        self.assertAlmostEqual(fit["k"], 0.05, delta=1e-8)
+        self.assertEqual(len(fit["curves"]), 3)
+        for (t, y), curve in zip(runs, fit["curves"]):
+            np.testing.assert_allclose(curve, y, atol=1e-6)    # each from its own start
+
+    def test_one_run_is_the_same_as_fit_exponential(self):
+        t, _, p = gillespie(1, 0.5, 10, 0.05, 300, seed=1, n_points=1001)
+        single, pooled = fit_exponential(t, p), fit_runs([(t, p)])
+        self.assertEqual(single["p_inf"], pooled["p_inf"])
+        self.assertEqual(single["k"], pooled["k"])
+
+    def test_pooling_many_cells_finds_the_average_curve(self):
+        # one curve through 50 simulated cells agrees with the fit to the paper's exact mean
+        from noise_theory import moments
+        t = np.linspace(0, 300, 301)
+        exact = fit_exponential(t, np.array(moments(1, 0.5, 10, 0.05, t)[1]))
+        runs = [gillespie(1, 0.5, 10, 0.05, 300, seed=s, n_points=301)[::2] for s in range(50)]
+        fit = fit_runs([(t_run, p_run) for t_run, p_run in runs])
+        self.assertAlmostEqual(fit["p_inf"], exact["p_inf"], delta=0.04 * 400)
+        self.assertAlmostEqual(fit["k"], exact["k"], delta=0.2 * exact["k"])
+
     def test_rejects_bad_input(self):
         for times, values in [([0, 1], [0, 1]),                    # too few points
                               ([0, 1, 1], [0, 1, 2]),              # not increasing
@@ -90,6 +119,8 @@ class TestFitExponential(unittest.TestCase):
             with self.subTest(times=times, values=values):
                 with self.assertRaises(ValueError):
                     fit_exponential(times, values)
+        with self.assertRaises(ValueError):
+            fit_runs([])
 
 
 if __name__ == "__main__":

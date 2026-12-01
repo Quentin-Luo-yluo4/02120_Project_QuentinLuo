@@ -138,7 +138,7 @@ message for negative concentrations or rates, \(K \le 0\), \(n \le 0\), or
   <tr><td><code>cascade.cascade_stats(k_r1, k_r_max, k_d, b, …)</code></td><td>Gillespie simulation of a chain of genes, each activated by the previous gene's protein (Fig. 5); returns each protein's mean and Fano factor</td></tr>
   <tr><td><code>parameter_file.parse_parameters(text)</code></td><td>reads <code>name = value</code> lines (the simulator's “Load from text file”), reporting mistakes with the line number</td></tr>
   <tr><td><code>parameter_file.uses_feedback(values)</code></td><td>whether a file turns feedback on, off, or doesn't say</td></tr>
-  <tr><td><code>fitting.fit_exponential(times, values)</code></td><td>least-squares fit of \(p(t) = p_\infty + (p_0 - p_\infty)\,e^{-kt}\) through a simulated curve, with \(p_0\) its first value (the simulator's “Show exponential fit”): returns the level \(p_\infty\), the rate \(k\), the half-time and \(R^2\)</td></tr>
+  <tr><td><code>fitting.fit_runs(runs)</code></td><td>one least-squares curve \(p(t) = p_\infty + (p_0 - p_\infty)\,e^{-kt}\) through every point of one or more simulated runs, each starting from its own first value \(p_0\) (the simulator's “Show exponential fit”): returns the level \(p_\infty\), the rate \(k\), the half-time and \(R^2\). <code>fit_exponential(times, values)</code> is the one-run case</td></tr>
   <tr><td><code>interactive.run()</code></td><td>command-line calculator for Levels 1–3, re-asking on invalid input</td></tr>
 </table></div>
 <p>The web server (<code>app.py</code>) only turns web requests into calls to these functions; its

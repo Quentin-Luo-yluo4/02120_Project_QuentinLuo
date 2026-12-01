@@ -417,7 +417,7 @@ class TestBehaviour(unittest.TestCase):
         self.assertEqual(paths, {"/api/health", "/api/steady-state", "/api/rate-curve",
                                  "/api/gillespie", "/api/gillespie-stats", "/api/cascade",
                                  "/api/time-course", "/api/parse-parameters",
-                                 "/api/noise-check"})
+                                 "/api/noise-check", "/api/fit"})
 
 
 class TestBugFixes(unittest.TestCase):
@@ -583,36 +583,62 @@ class TestPages(unittest.TestCase):
 
 
 class TestExponentialFit(unittest.TestCase):
-    """/api/time-course includes an exponential fit through the simulated protein."""
+    """/api/fit: one exponential curve through all the runs on the simulator's graph."""
 
     BODY = {"r": 1.0, "gamma_m": 0.5, "beta": 10.0, "gamma_p": 0.05,
-            "t_max": 300.0, "seed": 3, "n_points": 201}
+            "t_max": 300.0, "n_points": 201}
+    MODEL = {"r": 1.0, "gamma_m": 0.5, "beta": 10.0, "gamma_p": 0.05}
 
-    def test_fit_matches_fitting_module(self):
-        from fitting import fit_exponential
-        data = post_ok(self, "/api/time-course", self.BODY)
-        fit = data["fit"]
-        direct = fit_exponential(data["t"], data["p"])
-        for key in ("p_inf", "p_start", "k", "half_time", "r_squared", "settled"):
-            self.assertEqual(fit[key], direct[key], key)
-        np.testing.assert_allclose(fit["curve"], direct["curve"])
-        self.assertEqual(len(fit["curve"]), 201)
-        self.assertEqual(fit["paper_p_inf"], 400.0)          # Eq. 1
+    def runs(self, seeds):
+        out = []
+        for seed in seeds:
+            data = post_ok(self, "/api/time-course", dict(self.BODY, seed=seed))
+            out.append({"t": data["t"], "p": data["p"]})
+        return out
 
-    def test_feedback_compares_with_eq3(self):
-        body = dict(self.BODY, autorepression={"K": 200.0, "n": 2.0, "r_basal": 0.0})
-        fit = post_ok(self, "/api/time-course", body)["fit"]
-        self.assertAlmostEqual(fit["paper_p_inf"], 200.0, delta=1)   # Eq. 3 steady state
+    def test_one_curve_through_several_runs_matches_fitting_module(self):
+        from fitting import fit_runs
+        runs = self.runs([1, 2, 3])
+        data = post_ok(self, "/api/fit", {"runs": runs, "model": self.MODEL})
+        direct = fit_runs([(r["t"], r["p"]) for r in runs])
+        self.assertEqual(data["runs"], 3)
+        for key in ("p_inf", "k", "half_time", "r_squared", "settled"):
+            self.assertEqual(data[key], direct[key], key)
+        self.assertEqual(len(data["curve"]), 201)            # one curve to draw
+        self.assertEqual(data["curve"][0], 0.0)              # every run starts empty
+        self.assertEqual(data["paper_p_inf"], 400.0)          # Eq. 1
 
-    def test_no_fit_with_two_points_and_no_paper_value_without_decay(self):
-        self.assertIsNone(post_ok(self, "/api/time-course", dict(self.BODY, n_points=2))["fit"])
-        fit = post_ok(self, "/api/time-course", dict(self.BODY, gamma_p=0))["fit"]
-        self.assertIsNone(fit["paper_p_inf"])
+    def test_more_runs_give_a_steadier_fit(self):
+        # spread of p_inf over 5 different single runs vs over 5 fits of 4 runs each
+        single = [post_ok(self, "/api/fit", {"runs": self.runs([s])})["p_inf"] for s in range(5)]
+        pooled = [post_ok(self, "/api/fit", {"runs": self.runs(range(4 * j, 4 * j + 4))})["p_inf"]
+                  for j in range(5)]
+        self.assertLess(np.std(pooled), np.std(single))
+
+    def test_feedback_model_compares_with_eq3(self):
+        model = dict(self.MODEL, autorepression={"K": 200.0, "n": 2.0, "r_basal": 0.0})
+        data = post_ok(self, "/api/fit", {"runs": self.runs([1]), "model": model})
+        self.assertAlmostEqual(data["paper_p_inf"], 200.0, delta=1)
+
+    def test_no_paper_value_without_shared_model(self):
+        self.assertIsNone(post_ok(self, "/api/fit", {"runs": self.runs([1])})["paper_p_inf"])
+
+    def test_bad_requests(self):
+        run = {"t": [0, 1, 2], "p": [0, 1, 2]}
+        for label, body, code in [
+            ("no runs", {"runs": []}, 422),
+            ("too many runs", {"runs": [run] * 6}, 422),
+            ("too few points", {"runs": [{"t": [0, 1], "p": [0, 1]}]}, 422),
+            ("lengths differ", {"runs": [{"t": [0, 1, 2], "p": [0, 1, 2, 3]}]}, 400),
+            ("times not increasing", {"runs": [{"t": [0, 2, 1], "p": [0, 1, 2]}]}, 400),
+        ]:
+            with self.subTest(label):
+                self.assertEqual(client.post("/api/fit", json=body).status_code, code)
 
     def test_simulator_has_fit_checkbox(self):
         page = client.get("/simulator").text
         self.assertIn('id="fitbox"', page)
-        self.assertIn("Show exponential fit", page)
+        self.assertIn("/api/fit", page)
 
 
 class TestBugFixes3(unittest.TestCase):

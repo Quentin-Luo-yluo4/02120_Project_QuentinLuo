@@ -93,11 +93,12 @@
       <label class="toggle" style="font-style:normal;font-family:inherit;font-size:14px">
         <input type="checkbox" id="fitbox"> Show exponential fit
       </label>
-      <div class="hint">Dotted line: least-squares fit of p(t) = p<sub>∞</sub> + (p<sub>0</sub> − p<sub>∞</sub>)·e<sup>−kt</sup>
-        through each simulated protein curve (this run and any kept runs), starting from the run's
-        first value. p<sub>∞</sub> is where it levels off, k how fast it gets there. Without feedback the
-        average cell has k close to γₚ when mRNA is short-lived (a little lower otherwise, because the
-        first mRNA takes time to appear).</div>
+      <div class="hint">Dotted line: ONE least-squares fit of p(t) = p<sub>∞</sub> + (p<sub>0</sub> − p<sub>∞</sub>)·e<sup>−kt</sup>
+        through all the simulated protein curves on the graph (this run and any kept runs), each starting
+        from its own first value. p<sub>∞</sub> is where it levels off, k how fast it gets there. One cell
+        is noisy, so press <b>New random run</b> and <b>Keep this run</b> a few times with the same values:
+        the more cells, the steadier the fit. Without feedback the average cell has k close to γₚ when
+        mRNA is short-lived (a little lower otherwise, because the first mRNA takes time to appear).</div>
     </div>
     <div class="buttons">
       <button id="reroll" title="Run the stochastic simulation again with new random numbers">New random run</button>
@@ -223,22 +224,59 @@ const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).
 const showTheoryBox = document.getElementById("theory");
 showTheoryBox.addEventListener("change", () => draw());  // no new simulation needed
 const fitBox = document.getElementById("fitbox");
-fitBox.addEventListener("change", () => { draw(); showFit(); updateKeptList(); });
+fitBox.addEventListener("change", updateFit);
 
 // ---------- exponential fit (computed on the server by fitting.py) ----------
 
 const fitOut = document.getElementById("fitout");
+let fitResult = null;  // the server's fit through all runs on the graph, or null
+
+// the model parameters of a run, without its seed or length (runs that share these
+// simulate the same gene, so one curve through them is meaningful)
+const paramsKey = body => JSON.stringify([body.r, body.gamma_m, body.beta, body.gamma_p, body.autorepression || null]);
+
+async function updateFit() {
+  if (!fitBox.checked || !current) { fitResult = null; draw(); showFit(); return; }
+  // every run on the graph once: a kept copy of the current run is the same cell
+  const runs = [current, ...kept.filter(k => JSON.stringify(k.body) !== JSON.stringify(current.body))];
+  const same = runs.every(run => paramsKey(run.body) === paramsKey(current.body));
+  const req = { runs: runs.map(run => ({ t: run.data.t, p: run.data.p })) };
+  if (same) {
+    const b = current.body;
+    req.model = { r: b.r, gamma_m: b.gamma_m, beta: b.beta, gamma_p: b.gamma_p };
+    if (b.autorepression) req.model.autorepression = b.autorepression;
+  }
+  let res, data;
+  try {
+    [res, data] = await postJson("/api/fit", req);
+  } catch (e) {
+    if (e.name !== "AbortError") { fitResult = null; fitOut.hidden = false; fitOut.innerHTML = `<span class="err">Fit: could not reach the server.</span>`; }
+    return;
+  }
+  if (!res.ok) { fitResult = null; draw(); fitOut.hidden = false; fitOut.innerHTML = `<span class="err">Fit: ${escapeHtml(errorText(data))}</span>`; return; }
+  fitResult = { ...data, same };
+  draw();
+  showFit();
+}
+
 function showFit() {
-  const f = current && current.data.fit;
+  const f = fitResult;
   fitOut.hidden = !(fitBox.checked && f);
   if (fitOut.hidden) return;
+  const which = f.runs === 1 ? "this run" : `one curve through all ${f.runs} runs`;
   const paperLevel = f.paper_p_inf == null ? "" : ` (paper ${fmt(f.paper_p_inf)})`;
+  const rate = f.same ? ` (γₚ = ${fmt(current.body.gamma_p)})` : "";
   const caution = f.settled ? "" :
-    `<span class="err">The run ends before the curve levels off, so p<sub>∞</sub> is an extrapolation; try a longer t.</span>`;
-  fitOut.innerHTML = `Exponential fit, this run: <span>p<sub>∞</sub> = <b>${fmt(f.p_inf)}</b>${paperLevel}</span>
-    <span>k = <b>${fmt(f.k)}</b> (γₚ = ${fmt(current.body.gamma_p)})</span>
-    <span>half-time <b>${fmt(f.half_time)}</b></span> <span>R² = <b>${fmt(f.r_squared)}</b></span> ${caution}
-    <span>One cell is noisy, so the fitted values change from run to run: press <b>New random run</b> to see how much.</span>`;
+    `<span class="err">The runs end before the curve levels off, so p<sub>∞</sub> is an extrapolation; try a longer t.</span>`;
+  const note = !f.same
+    ? `<span class="err">The runs on the graph use different values, so one curve through all of them mixes different genes.
+       For a meaningful fit, keep runs with the same values (New random run, then Keep this run).</span>`
+    : f.runs === 1
+    ? `<span>One cell is noisy: keep a few runs with the same values to fit one curve through all of them.</span>`
+    : "";
+  fitOut.innerHTML = `Exponential fit, ${which}: <span>p<sub>∞</sub> = <b>${fmt(f.p_inf)}</b>${paperLevel}</span>
+    <span>k = <b>${fmt(f.k)}</b>${rate}</span>
+    <span>half-time <b>${fmt(f.half_time)}</b></span> <span>R² = <b>${fmt(f.r_squared)}</b></span> ${caution} ${note}`;
 }
 
 function withAlpha(hex, alpha) {  // "#2d70b3" -> "rgba(45,112,179,alpha)"
@@ -320,7 +358,7 @@ async function update() {
   current = { body, data, noise: noiseCache.get(noiseKey(body)) || null };
   draw();
   showTheory(data);
-  showFit();
+  updateFit();
 }
 
 function showTheory(d) {
@@ -409,16 +447,16 @@ keepBtn.addEventListener("click", () => {
   kept.push({ ...current, color, label: `kept ${describe(current.body)}` });
   draw();
   updateKeptList();
+  updateFit();
 });
-clearBtn.addEventListener("click", () => { kept = []; draw(); updateKeptList(); });
+clearBtn.addEventListener("click", () => { kept = []; draw(); updateKeptList(); updateFit(); });
 
 function updateKeptList() {
   clearBtn.disabled = kept.length === 0;
   if (kept.length === 0) { keptList.innerHTML = keptHint; return; }
   keptList.innerHTML = kept.map(k => {
     const n = k.noise ? ` — Fano ${fmt(k.noise.fano.simulated)} (paper ${fmt(k.noise.fano.paper)})` : "";
-    const f = fitBox.checked && k.data.fit ? ` — fit p<sub>∞</sub> ${fmt(k.data.fit.p_inf)}, k ${fmt(k.data.fit.k)}` : "";
-    return `<div><span class="swatch" style="background:${k.color}"></span>${escapeHtml(describe(k.body))}${n}${f}</div>`;
+    return `<div><span class="swatch" style="background:${k.color}"></span>${escapeHtml(describe(k.body))}${n}</div>`;
   }).join("");
 }
 
@@ -444,10 +482,6 @@ function draw() {
         line: { color: k.color, width: 1, shape: "hv" }, opacity: 0.8, hovertext: k.label },
       { x: k.data.t, y: k.data.det_p, name: `kept ${i + 1} (predicted average)`, legendgroup: `k${i}`, mode: "lines",
         line: { color: k.color, width: 2, dash: "dash" }, showlegend: false, visible: showPred });
-    if (fitBox.checked && k.data.fit) {
-      traces.push({ x: k.data.t, y: k.data.fit.curve, name: `kept ${i + 1} (exponential fit)`, legendgroup: `k${i}`,
-                    mode: "lines", line: { color: k.color, width: 2.5, dash: "dot" }, showlegend: false });
-    }
   });
   const compare = kept.length > 0;
   if (showPred && paper) {
@@ -461,9 +495,10 @@ function draw() {
   }
   traces.push(
     { x: d.t, y: d.p, name: "protein p (simulated)", mode: "lines", line: { color: protein, width: 1.2, shape: "hv" } });
-  if (fitBox.checked && d.fit) {
-    traces.push({ x: d.t, y: d.fit.curve, name: "exponential fit: protein", mode: "lines",
-                  line: { color: text, width: 2.5, dash: "dot" } });
+  if (fitBox.checked && fitResult) {
+    const label = fitResult.runs === 1 ? "exponential fit" : `exponential fit (all ${fitResult.runs} runs)`;
+    traces.push({ x: fitResult.curve_t, y: fitResult.curve, name: label, mode: "lines",
+                  line: { color: text, width: 3, dash: "dot" } });
   }
   if (showPred) {
     traces.push({ x: d.t, y: d.det_p, name: `${predName}: protein average`, mode: "lines",

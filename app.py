@@ -20,6 +20,7 @@ Endpoints (all return JSON):
     POST /api/noise-check        measured protein mean/Fano (several long runs) vs the paper
     POST /api/gillespie-stats    time-weighted mean / variance / Fano of m and p
     POST /api/cascade            mean and Fano of each protein in a gene cascade
+    POST /api/fit                one exponential curve fitted through one or more runs
 
 Bad values (e.g. n <= 0) are rejected by the model's own checks and come back as
 HTTP 400 with {"error": "<message>"}.
@@ -43,7 +44,7 @@ from fastapi.staticfiles import StaticFiles  # noqa: E402
 from pydantic import BaseModel as _PydanticModel, ConfigDict, Field  # noqa: E402
 
 from cascade import cascade_stats  # noqa: E402
-from fitting import fit_exponential  # noqa: E402
+from fitting import fit_runs  # noqa: E402
 from gene_expression import (  # noqa: E402
     ACTIVATOR,
     R_BASAL,
@@ -65,6 +66,7 @@ MAX_CASCADE_GENES = 10
 MAX_ODE_STEPS = 50_000
 MAX_PARAMETER_FILE_CHARS = 10_000
 MAX_START_MOLECULES = 10_000_000
+MAX_FIT_RUNS = 5          # the current run plus up to 4 kept runs
 # A Gillespie run costs one loop step per reaction (roughly 15-60 ns each locally).
 # Refuse runs expected to need more than this instead of letting e.g. t_max = 1e12
 # tie up the server for hours. The largest run the page's sliders allow is ~1e8.
@@ -205,6 +207,26 @@ class NoiseCheckRequest(BaseModel):
     gamma_p: float
     autorepression: Optional[Autorepression] = None
     seed: int = Field(0, ge=0, le=MAX_SEED - NOISE_RUNS + 1)  # runs use seed, seed + 1, ...
+
+
+class FitRun(BaseModel):
+    t: List[float] = Field(min_length=3, max_length=MAX_TRAJECTORY_POINTS)
+    p: List[float] = Field(min_length=3, max_length=MAX_TRAJECTORY_POINTS)
+
+
+class FitModel(BaseModel):
+    """The parameters shared by all the runs, if they share them: used only to report
+    the paper's steady level next to the fitted one."""
+    r: float
+    gamma_m: float
+    beta: float
+    gamma_p: float
+    autorepression: Optional[Autorepression] = None
+
+
+class FitRequest(BaseModel):
+    runs: List[FitRun] = Field(min_length=1, max_length=MAX_FIT_RUNS)
+    model: Optional[FitModel] = None
 
 
 class ParameterFileRequest(BaseModel):
@@ -427,25 +449,34 @@ def time_course(req: GillespieRequest):
         curve, sd_m, sd_p = "deterministic", None, None
     result = {"t": _nums(times), "m": _nums(ms), "p": _nums(ps),
               "det_m": _nums(det_m), "det_p": _nums(det_p),
-              "sd_m": sd_m, "sd_p": sd_p, "curve": curve,
-              "fit": _protein_fit(times, ps, req)}
+              "sd_m": sd_m, "sd_p": sd_p, "curve": curve}
     if req.autorepression is None and req.gamma_m > 0 and req.gamma_p > 0:
         result["theory"] = _theory(req.r, req.gamma_m, req.beta, req.gamma_p)
     return result
 
 
-def _protein_fit(times, ps, req):
-    """Exponential fit p_inf + (p_start - p_inf) e^(-k t) through the simulated protein
-    curve (fitting.py), with the paper's steady level to compare p_inf against
-    (Eq. 1, or Eq. 3 with feedback; None where the formulas don't apply)."""
-    if len(times) < 3:
-        return None
-    fit = fit_exponential(times, ps)
-    paper = predict(req.r, req.gamma_m, req.beta, req.gamma_p,
-                    _autorepression_tuple(req.autorepression))
-    return {"p_inf": _num(fit["p_inf"]), "p_start": _num(fit["p_start"]), "k": _num(fit["k"]),
-            "half_time": _num(fit["half_time"]), "r_squared": _num(fit["r_squared"]),
-            "settled": fit["settled"], "curve": _nums(fit["curve"]),
+@app.post("/api/fit")
+def fit(req: FitRequest):
+    """ONE exponential curve p(t) = p_inf + (p_start - p_inf) e^(-k t) through every
+    point of all the runs given (fitting.py), e.g. the current run and the kept runs.
+    curve_t / curve: the fitted curve to draw, over the longest run's times, starting
+    from the runs' average first value. paper_p_inf: Eq. 1 (Eq. 3 with feedback) for
+    the shared parameters in model; None if not given or the formulas don't apply."""
+    for run in req.runs:
+        if len(run.t) != len(run.p):
+            raise ValueError("each run needs the same number of t and p values")
+    result = fit_runs([(run.t, run.p) for run in req.runs])
+    longest = max(req.runs, key=lambda run: run.t[-1] - run.t[0])
+    t = np.asarray(longest.t, dtype=float)
+    curve = result["p_inf"] + (result["p_start"] - result["p_inf"]) * np.exp(-result["k"] * (t - t[0]))
+    paper = None
+    if req.model is not None:
+        m = req.model
+        paper = predict(m.r, m.gamma_m, m.beta, m.gamma_p, _autorepression_tuple(m.autorepression))
+    return {"runs": len(req.runs), "p_inf": _num(result["p_inf"]), "p_start": _num(result["p_start"]),
+            "k": _num(result["k"]), "half_time": _num(result["half_time"]),
+            "r_squared": _num(result["r_squared"]), "settled": result["settled"],
+            "curve_t": _nums(t), "curve": _nums(curve),
             "paper_p_inf": None if paper is None else _num(paper[0])}
 
 
