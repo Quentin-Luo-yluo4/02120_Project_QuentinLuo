@@ -6,7 +6,7 @@ https://02120-project-quentinluo.vercel.app
 
 **Live website:** https://02120-project-quentinluo.vercel.app
 
-**Video demo:** *(link coming soon)*
+**Video demo:** *https://drive.google.com/file/d/1qKrUbhYCMrreGKlB19r_21VZXHtEfkdX/view?usp=drive_link*
 
 This project rebuilds, in Python, the model of gene expression noise from
 
