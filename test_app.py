@@ -734,6 +734,32 @@ class TestBugFixes3(unittest.TestCase):
         self.assertIn("inp.slider.min = inp.lo", page)
 
 
+class TestBugFixes4(unittest.TestCase):
+    """Bugs found 2026-12-01 (second pass)."""
+
+    def test_fit_with_bad_feedback_model_is_400_not_500(self):
+        body = {"runs": [{"t": [0, 1, 2], "p": [1, 2, 3]}],
+                "model": {"r": 1, "gamma_m": 1, "beta": 1, "gamma_p": 1,
+                          "autorepression": {"K": 1, "n": 1, "r_basal": 5}}}
+        self.assertEqual(client.post("/api/fit", json=body).status_code, 400)
+
+    def test_predicted_curve_with_very_fast_decay(self):
+        body = {"r": 1, "gamma_m": 0.5, "beta": 10, "gamma_p": 1e19, "t_max": 300, "seed": 1}
+        data = post_ok(self, "/api/time-course", body)
+        self.assertAlmostEqual(data["det_m"][-1], 2, places=6)   # was null
+        self.assertIsNotNone(data["sd_p"][-1])
+
+    def test_rate_curve_rejects_negative_x_min(self):
+        body = {"factors": [{"x": 0, "K": 1, "n": 1, "kind": "activator"}],
+                "x_min": -1e308, "x_max": 1e308}
+        self.assertEqual(client.post("/api/rate-curve", json=body).status_code, 400)
+
+    def test_simulator_page_drops_stale_answers(self):
+        page = client.get("/simulator").text
+        self.assertIn("++requestId; ++noiseId;", page)
+        self.assertIn("kept.some(k => JSON.stringify(k.body) === JSON.stringify(current.body))", page)
+
+
 def _free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))

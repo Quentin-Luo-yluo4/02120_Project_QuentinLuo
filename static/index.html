@@ -250,7 +250,8 @@ async function updateFit() {
   try {
     [res, data] = await postJson("/api/fit", req);
   } catch (e) {
-    if (e.name !== "AbortError") { fitResult = null; fitOut.hidden = false; fitOut.innerHTML = `<span class="err">Fit: could not reach the server.</span>`; }
+    // draw() too, or the previous fit's dotted curve stayed on the graph
+    if (e.name !== "AbortError") { fitResult = null; draw(); fitOut.hidden = false; fitOut.innerHTML = `<span class="err">Fit: could not reach the server.</span>`; }
     return;
   }
   if (!res.ok) { fitResult = null; draw(); fitOut.hidden = false; fitOut.innerHTML = `<span class="err">Fit: ${escapeHtml(errorText(data))}</span>`; return; }
@@ -335,6 +336,9 @@ let current = null;  // { body, data, noise } of what is on screen now
 async function update() {
   const body = readBody();
   if (!body) {
+    // forget the requests still on their way: their answers (for the earlier values)
+    // used to arrive afterwards and replace this message with a stale graph
+    ++requestId; ++noiseId;
     readout.innerHTML = `<span class="err">Enter a number in every box.</span>`;
     noiseOut.textContent = "";
     return;
@@ -385,7 +389,7 @@ const noiseKey = body => JSON.stringify(noiseRequest(body));
 
 async function checkNoise() {
   const body = readBody();
-  if (!body) return;  // update() reports the bad box
+  if (!body) { ++noiseId; noiseOut.textContent = ""; return; }  // update() reports the bad box
   const id = ++noiseId, key = noiseKey(body);
   let data = noiseCache.get(key);
   if (!data) {
@@ -441,6 +445,8 @@ function describe(body) {
 
 keepBtn.addEventListener("click", () => {
   if (!current) return;
+  // keeping the same run twice used a slot and counted that cell twice in the fit
+  if (kept.some(k => JSON.stringify(k.body) === JSON.stringify(current.body))) return;
   if (kept.length >= MAX_KEPT) kept.shift();
   const used = new Set(kept.map(k => k.color));
   const color = KEPT_COLORS.find(c => !used.has(c));

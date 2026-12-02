@@ -172,7 +172,7 @@ pip install scipy matplotlib                    # for replicate_*.py and try_par
 | Task | Command |
 |---|---|
 | Run the website locally | `uvicorn app:app --reload`, then open http://127.0.0.1:8000 (simulator at `/simulator`) |
-| Run all tests (138 tests, about 10 seconds) | `python3 -m unittest` |
+| Run all tests (145 tests, about 10 seconds) | `python3 -m unittest` |
 | Test the deployed website | `APP_URL=https://02120-project-quentinluo.vercel.app python3 -m unittest -v test_app.TestLiveServer` |
 | Replicate Figs. 1, 3, 4, 5 (a few minutes) | `python3 replicate_figures.py` |
 | Replicate Fig. 2 (about a minute) | `python3 replicate_fig2.py` |

@@ -341,6 +341,11 @@ def steady_state(req: SteadyStateRequest):
 def rate_curve(req: RateCurveRequest):
     if req.sweep >= len(req.factors):
         raise ValueError(f"sweep must be less than the number of factors ({len(req.factors)})")
+    # checked here rather than left to the model: with x_min = -1e308, x_max = 1e308
+    # the spacing overflows, every x becomes NaN, and NaN slips past "x < 0" (a 200
+    # full of nulls instead of an error)
+    if req.x_min < 0:
+        raise ValueError(f"x_min must be non-negative, got {req.x_min}")
     if req.x_min >= req.x_max:
         raise ValueError(f"x_min ({req.x_min}) must be less than x_max ({req.x_max})")
     if req.log_x:

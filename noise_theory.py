@@ -82,6 +82,10 @@ def predict(r, gamma_m, beta, gamma_p, autorepression=None):
     K, n, r_basal = autorepression
     if K <= 0 or n <= 0:
         raise ValueError(f"K and n must be positive, got K = {K}, n = {n}")
+    # same rule as gillespie.py; r_basal > r made the feedback "activate" instead of
+    # repress, and Eq. 3 then divided by 1 + b * phi = 0 (a crash, HTTP 500)
+    if not 0 <= r_basal < r:
+        raise ValueError(f"r_basal must be in [0, r), got r_basal = {r_basal}, r = {r}")
     return eq3(r, gamma_m, beta, gamma_p, K, n, r_basal)
 
 
@@ -106,32 +110,40 @@ def moments(r, gamma_m, beta, gamma_p, times, m0=0, p0=0):
 
     The equations are linear, y' = M y with y = (m, p, vm, c, vp, 1), so one RK4
     step is a fixed matrix S. Taking ~20 steps per fastest decay time, the update
-    over one gap between output times is S^k, computed once and reused.
+    over one gap between output times is S^(2^s) (s squarings), computed once and reused.
     Returns four lists: mean_m, mean_p, var_m, var_p.
     """
     if len(times) < 2:
         raise ValueError("need at least 2 time points")
-    # With r = 0 the equations are linear in y, so column i of M is the derivative
-    # at the i-th unit vector; r only adds constants (the derivative at y = 0).
-    M = np.zeros((6, 6))
-    for i, unit in enumerate(np.eye(5)):
-        M[:5, i] = moment_derivatives(unit, 0.0, gamma_m, beta, gamma_p)
-    M[:5, 5] = moment_derivatives((0.0,) * 5, r, gamma_m, beta, gamma_p)
-
     interval = times[1] - times[0]
-    fastest = 2 * max(gamma_m, gamma_p, 1e-12)     # variances decay at up to 2 * gamma
-    # (capped before ceil: an enormous decay rate makes the product infinite, and
-    # math.ceil(inf) raises OverflowError; matrix_power handles a huge integer quickly)
-    steps = max(1, math.ceil(min(interval * fastest * 20, 2.0 ** 60)))
-    hM = M * (interval / steps)
-    S = np.eye(6) + hM @ (np.eye(6) + hM @ (np.eye(6) / 2 + hM @ (np.eye(6) / 6 + hM / 24)))
-    step = np.linalg.matrix_power(S, steps)
+    # 2^s RK4 steps per gap, s chosen so each step is at most 1/20 of the fastest decay
+    # time (variances decay at up to 2 * gamma). Logs, not the product interval * rate,
+    # which can overflow for an enormous rate.
+    s = max(0, math.ceil(math.log2(interval) + math.log2(max(gamma_m, gamma_p, 1e-12))
+                         + math.log2(2 * 20)))
+    h = math.ldexp(interval, -s)                    # interval / 2^s
+    # hM = h * M. M is linear in the rates, so build it from h * rate directly (M on
+    # its own holds 2 * gamma_m, which is infinite for gamma_m = 1.7e308).
+    # With r = 0 the equations are linear in y, so column i of hM is the derivative
+    # at the i-th unit vector; r only adds constants (the derivative at y = 0).
+    hM = np.zeros((6, 6))
+    for i, unit in enumerate(np.eye(5)):
+        hM[:5, i] = moment_derivatives(unit, 0.0, h * gamma_m, h * beta, h * gamma_p)
+    hM[:5, 5] = moment_derivatives((0.0,) * 5, h * r, h * gamma_m, h * beta, h * gamma_p)
+    # One RK4 step is S = I + E. Keep E apart from I and square 2^s steps together as
+    # (I + E)^2 = I + (2E + E^2). Forming I + E first rounds away tiny entries of E:
+    # with a fast mRNA and a slow protein (gamma_m = 1e17, gamma_p = 0.05) the protein
+    # decay vanished and the predicted protein came out 15x too high, and a step count
+    # capped at 2^60 made RK4 unstable for even faster rates (curves all NaN).
+    E = hM @ (np.eye(6) + hM @ (np.eye(6) / 2 + hM @ (np.eye(6) / 6 + hM / 24)))
+    for _ in range(s):
+        E = 2 * E + E @ E
 
     y = np.array([float(m0), float(p0), 0.0, 0.0, 0.0, 1.0])
     out = np.empty((len(times), 6))
     out[0] = y
     for k in range(1, len(times)):
-        y = step @ y
+        y = y + E @ y
         out[k] = y
     # tiny negative values from rounding at t = 0 would break sqrt
     return (out[:, 0].tolist(), out[:, 1].tolist(),

@@ -127,6 +127,31 @@ class TestPredict(unittest.TestCase):
         for args in [(0, GM, 1, GP), (1, 0, 1, GP), (1, GM, 0, GP), (1, GM, 1, 0)]:
             self.assertIsNone(predict(*args))
 
+    def test_rejects_r_basal_outside_zero_to_r(self):
+        # r_basal > r divided by zero in Eq. 3 (HTTP 500 from /api/fit)
+        for r_basal in (-1, 1, 5):
+            with self.assertRaises(ValueError):
+                predict(1, 1, 1, 1, (1, 1, r_basal))
+
+
+class TestMomentsStiff(unittest.TestCase):
+    """Bugs found 2026-12-01: a fast mRNA with a slow protein lost the protein decay
+    to rounding (15x too much protein), and still faster rates gave NaN curves."""
+
+    def test_fast_mrna_slow_protein(self):
+        t = np.linspace(0, 300, 1001)
+        for gamma_m in (1e17, 1e19):
+            m, p, vm, vp = moments(1, gamma_m, 10, 0.05, t)
+            steady = 10 / (gamma_m * 0.05)
+            self.assertAlmostEqual(m[-1] * gamma_m, 1, places=9)
+            self.assertAlmostEqual(p[-1] / steady, 1 - math.exp(-0.05 * 300), places=6)
+            self.assertAlmostEqual(vp[-1] / p[-1], 1, places=6)   # Fano 1 + b/(1+eta) -> 1
+
+    def test_fast_protein(self):
+        m, p, vm, vp = moments(1, 0.5, 10, 1e19, np.linspace(0, 300, 1001))
+        self.assertAlmostEqual(m[-1], 2, places=9)
+        self.assertAlmostEqual(p[-1] * 1e19 / 20, 1, places=9)
+
 
 if __name__ == "__main__":
     unittest.main()
